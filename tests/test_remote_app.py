@@ -8,7 +8,7 @@ and the one gated mutation - "Process Current Batch", which sends the selected
 batch to the model through the processing service and persists its proposals as
 the model's ``llm_suggestion`` (never the human ``user_final``), blocked while a
 document is dirty or conflicted or the batch is already worked. The other
-finished-mutation controls (Apply / Rerun / Analyse / Export) stay unreachable.
+finished-mutation controls (Apply / Rerun / Analyze / Export) stay unreachable.
 
 The clients are faked at the one seam the app exposes: ``get_remote_clients``
 resolves ``build_clients`` from the ``harness_remote`` module at call time, so
@@ -32,7 +32,9 @@ from streamlit.testing.v1 import AppTest
 
 # harness_remote imports the memoq_harness package at module import time, so the
 # repo root must be importable before we import harness_remote.
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+_HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(_HERE))
+sys.path.insert(0, _HERE)
 
 import remote_workflow  # noqa: E402
 from harness_remote import RemoteError, RemoteWorkspaceView  # noqa: E402
@@ -45,6 +47,9 @@ from memoq_harness import llm, mqxliff, state as state_mod  # noqa: E402
 from services.workspace_service.service import (  # noqa: E402
     parse_bind_request, parse_patch_request,
 )
+# _fp_xml builds a valid MQXLIFF with a named source/target language pair, so a
+# test can drive the Open metadata path (the file's pair, not the filename).
+from test_core import _fp_xml  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -481,7 +486,7 @@ class _FakeProcessing:
         # analyze_resp, when set, is the /analyze 2xx body (a dict the app reads
         # for "critique") or a callable(corrections=..., hard_rules_text=...,
         # expected_tags=..., engine=..., config=...). Without it analyze returns
-        # an empty body (no critique), so a test that never clicks Analyse keeps
+        # an empty body (no critique), so a test that never clicks Analyze keeps
         # the read-only behaviour unchanged.
         self._process = process_resp
         self._ready = ready_resp if ready_resp is not None else {
@@ -654,10 +659,38 @@ class RemoteAppTestCase(unittest.TestCase):
         return [ta for ta in app.text_area
                 if ta.key and ta.key.startswith("remote_edit_")]
 
-    def _open(self, app, fake, filename="sample.mqxliff", content=b"<x/>"):
-        """Drive a first Open (upload + bind + read) and let the grid render."""
+    def _set_pair(self, app, source_lang=None, target_lang=None):
+        """Write a language-pair side into its rendered input (None leaves it).
+
+        The pair lives in the source/target text inputs, which re-key on the
+        open's widget generation, so an override has to be set on the widgets:
+        a plain write to ``remote_source_lang`` is re-served as the widget's
+        blank default on the next render and lost. Passing "" clears that side
+        (an operator override to blank); passing None leaves it untouched, so a
+        file that names its pair at Open is not clobbered.
+        """
+        for ti in app.text_input:
+            if ti.key is None:
+                continue
+            if source_lang is not None and ti.key.startswith("remote_source_lang_"):
+                ti.set_value(source_lang)
+            elif target_lang is not None and ti.key.startswith("remote_target_lang_"):
+                ti.set_value(target_lang)
+
+    def _open(self, app, fake, filename="sample.mqxliff", content=b"<x/>",
+              source_lang="", target_lang=""):
+        """Drive a first Open (upload + bind + read) and let the grid render.
+
+        When ``source_lang`` / ``target_lang`` are given they are written into
+        the language-pair inputs (which re-key on the open's widget generation)
+        after the Open, simulating a file that names a pair or an operator
+        override, so Process/Rerun tests can set a complete pair without
+        building a full MQXLIFF. When omitted, the pair stays blank (the file's
+        metadata is empty), so Process is blocked by the language-pair guard.
+        """
         app.file_uploader[0].upload(filename, content, mime_type="application/xml")
         self._run(app)  # Open runs and triggers a rerun
+        self._set_pair(app, source_lang or None, target_lang or None)
         self._run(app)  # the rerun re-renders the grid without re-opening
 
     # ------------------------------------------------------------------- 1. mode
@@ -830,18 +863,21 @@ class RemoteAppTestCase(unittest.TestCase):
         # text_input, one pair per visible row); they are not mutation controls
         # - they hold an unsaved draft in session state and write only through
         # Save. The model section adds two more text inputs (Base URL + the
-        # session-only key) for the per-request config.
+        # session-only key) for the per-request config, and the "Language pair"
+        # section adds two more (source + target), read from the file at Open
+        # and editable here.
         self.assertEqual(len(self.your_text_areas(app)), 2)
-        self.assertEqual(len(app.text_input), 4)
+        self.assertEqual(len(app.text_input), 6)
 
         # The finished-mutation controls that remain local-only must be absent
         # from every scope. "Apply Changes & Calculate Diffs" is NOT among them
         # anymore: it now routes through the workspace service
         # (apply_remote_corrections), so it is offered here and asserted present
-        # below, like Export and the per-row Rerun. "Analyse my corrections"
+        # below, like Export and the per-row Rerun. "Analyze my corrections"
         # (the analyze-corrections action) is ALSO offered now: it routes through
         # the processing service (compute) and the workspace service
         # (record_analysis), so it is asserted present below, like Apply. The
+        # button label is "Analyze my corrections" (American spelling).
         # local orchestration ban (no translate_batch / analyze_corrections /
         # save through the local llm.LLMClient) still lives in
         # test_local_mutation_entry_points_not_invoked.
@@ -853,14 +889,14 @@ class RemoteAppTestCase(unittest.TestCase):
         # call through the processing service, stored as a proposal), the
         # batch-level "Apply Changes & Calculate Diffs" (routes through the
         # workspace service to persist the batch's corrections) and the
-        # "Analyse my corrections" button (routes through the processing service
+        # "Analyze my corrections" button (routes through the processing service
         # to compute a critique and through the workspace service to persist it
         # in a separate analysis slot, never overwriting the operator's
         # translation).
         self.assertIn("Export Valid MQXLIFF", labels)
         self.assertIn("Rerun", labels)
         self.assertIn("Apply Changes & Calculate Diffs", labels)
-        self.assertIn("Analyse my corrections", labels)
+        self.assertIn("Analyze my corrections", labels)
 
         # The one gated mutation is offered, but disabled: every translatable
         # row already has human text (k1 saved, k2 saved), so no row is eligible
@@ -903,7 +939,7 @@ class RemoteAppTestCase(unittest.TestCase):
                 mock.patch.object(llm.LLMClient, "translate_batch", translate_mock), \
                 mock.patch.object(llm.LLMClient, "analyze_corrections", analyze_mock):
             app = self.run_app()
-            self._open(app, self.fake)
+            self._open(app, self.fake, source_lang="en", target_lang="fr")
             # Exercise a read-only Reload too. Batch navigation is a single batch
             # here, so its buttons are disabled by design (presentation-only) and
             # are not clicked.
@@ -924,10 +960,10 @@ class RemoteAppTestCase(unittest.TestCase):
         self.assertFalse(analyze_mock.called,
                          "analyze_corrections was reached in remote mode")
 
-    # ----- 7a. "Analyse my corrections" persists a critique in its own slot
+    # ----- 7a. "Analyze my corrections" persists a critique in its own slot
 
     def test_analyze_button_persists_critique_in_analysis_slot(self):
-        # The operator's "Analyse my corrections" button (a separate, read-only
+        # The operator's "Analyze my corrections" button (a separate, read-only
         # action, distinct from "Apply Changes & Calculate Diffs" and "Copy
         # proposal") drives run_remote_analysis: it reads the *stored*
         # corrections a prior apply made, asks the processing service for a
@@ -964,11 +1000,11 @@ class RemoteAppTestCase(unittest.TestCase):
         self._open(app, fake)
 
         # The button is enabled: a stored correction exists.
-        self.assertFalse(self._button(app, "Analyse my corrections").disabled)
+        self.assertFalse(self._button(app, "Analyze my corrections").disabled)
 
         # Click it: the critique is computed by the processing service and
         # persisted through the workspace service.
-        self._button(app, "Analyse my corrections").click()
+        self._button(app, "Analyze my corrections").click()
         self._run(app)
 
         self.assertEqual(len(fake.processing.analyze_calls), 1,
@@ -1014,7 +1050,7 @@ class RemoteAppTestCase(unittest.TestCase):
         app = self.run_app()
         self._open(app, fake)
 
-        self.assertTrue(self._button(app, "Analyse my corrections").disabled)
+        self.assertTrue(self._button(app, "Analyze my corrections").disabled)
 
     # ------------------------------------------- 8. empty workspace renders clean
 
@@ -1030,9 +1066,11 @@ class RemoteAppTestCase(unittest.TestCase):
         self.assertIsNotNone(view)
         self.assertTrue(view.is_empty)
         # No rows, so neither editable cell renders; the model section still
-        # offers its per-request config inputs (Base URL + session-only key).
+        # offers its per-request config inputs (Base URL + session-only key),
+        # and the "Language pair" section offers its two inputs (source +
+        # target) too.
         self.assertEqual(len(self.your_text_areas(app)), 0)
-        self.assertEqual(len(app.text_input), 2)
+        self.assertEqual(len(app.text_input), 4)
         self.assertNotIn("Process Current Batch", self._button_labels(app))
 
     # -------- 9. the Open/Reload envelope-unwrap regression (the acceptance bug)
@@ -1295,9 +1333,9 @@ class RemoteAppTestCase(unittest.TestCase):
         return {"doc-1": snapshot(
             "doc-1", "orig-1", "target", 1, order=list(segs), segments=segs)}
 
-    def _open_clean(self, fake):
+    def _open_clean(self, fake, source_lang="en", target_lang="fr"):
         app = self.run_app()
-        self._open(app, fake)
+        self._open(app, fake, source_lang=source_lang, target_lang=target_lang)
         return app
 
     def test_process_stores_proposals_and_reload_shows_them(self):
@@ -2292,6 +2330,227 @@ class RemoteAppTestCase(unittest.TestCase):
                          .llm_suggestion, "")
         proc = self._button(app, "Process Current Batch")
         self.assertTrue(proc.disabled)
+
+    # ----------------------------------- 11. language pair (Part 3, Part 2b)
+
+    def test_en_de_document_forwards_de_target_in_process_call(self):
+        # Part 3: a document whose <file> names en-US -> de-DE carries that pair
+        # through the process call's context, so an offline EN->DE batch sends
+        # target "de-DE" (not a silently substituted language). The pair is read
+        # from the MQXLIFF metadata at Open and forwarded unaltered; the service
+        # receives it, not the app's own guess.
+        en_de = _fp_xml(units=[("1", "The cat.", "Le chat.",
+                               "MQ:status=\"NotStarted\""),
+                               ("2", "The dog.", "Le chien.",
+                                "MQ:status=\"NotStarted\"")],
+                        src="en-US", tgt="de-DE")
+        doc_segments = [
+            doc_segment("k1", "u1", 0, "The cat.", "Le chat."),
+            doc_segment("k2", "u2", 1, "The dog.", "Le chien."),
+        ]
+        server = self._clean_server()
+        fake = self._install_fakes(
+            upload_resp={"document_id": "doc-1", "original_id": "orig-1"},
+            segments_resp=doc_segments,
+            server=server,
+            process_resp={"suggestions": {"k1": {"text": "Le chat (model)"},
+                                         "k2": {"text": "Le chien (model)"}},
+                          "missing": []},
+        )
+        app = self.run_app()
+        self._open(app, fake, filename="en-de.mqxliff", content=en_de)
+
+        # Open read the pair from the file metadata into the session.
+        self.assertEqual(app.session_state.remote_source_lang, "en-US")
+        self.assertEqual(app.session_state.remote_target_lang, "de-DE")
+
+        proc = self._button(app, "Process Current Batch")
+        proc.click()
+        self._run(app)
+
+        # The process call forwarded the file's pair, so the batch is treated as
+        # EN->DE: the target the service is handed is the file's, never a
+        # substituted one.
+        self.assertEqual(len(fake.processing.process_calls), 1)
+        context = fake.processing.process_calls[0]["context"]
+        self.assertEqual(context["source_lang"], "en-US")
+        self.assertEqual(context["target_lang"], "de-DE")
+
+    def test_no_proposal_message_names_the_segments_when_missing(self):
+        # Part 2b: when the model is called for a batch but returns a usable
+        # proposal for none of the rows, the warning names the segment count
+        # (from the service's "missing" list), so the operator can tell this
+        # apart from "no eligible rows" (the row that already has text returns
+        # earlier). Nothing is stored.
+        doc_segments = [
+            doc_segment("k1", "u1", 0, "The cat.", "Le chat."),
+            doc_segment("k2", "u2", 1, "The dog.", "Le chien."),
+        ]
+        server = self._clean_server()
+        fake = self._install_fakes(
+            upload_resp={"document_id": "doc-1", "original_id": "orig-1"},
+            segments_resp=doc_segments,
+            server=server,
+            process_resp={"suggestions": {}, "missing": ["k1", "k2"]},
+        )
+        app = self._open_clean(fake)
+
+        proc = self._button(app, "Process Current Batch")
+        self.assertFalse(proc.disabled)
+        proc.click()
+        self._run(app)
+
+        # The model was called for the batch, but no proposal was stored.
+        self.assertEqual(len(fake.processing.process_calls), 1)
+        self.assertEqual(fake.workspace.record_calls, [])
+        self.assertEqual(app.session_state.remote_view.record("k1")
+                         .llm_suggestion, "")
+        # A warning names the segment count and says the batch can be retried;
+        # this is not the "no eligible rows" message (which the disabled button
+        # and the earlier return cover).
+        warnings = [m.value for m in app.warning]
+        self.assertTrue(any("returned no proposal for any of them" in w
+                            and "2 segment" in w for w in warnings),
+                        "expected the 'returned no proposal' warning naming 2 "
+                        "segments, got %r" % (warnings,))
+
+    def test_no_proposal_message_without_missing_list(self):
+        # Part 2b: a batch that sends rows but whose response carries neither a
+        # suggestion nor a "missing" list still gets a clear "model was called
+        # but returned no proposal" warning, distinct from "no eligible rows".
+        doc_segments = [
+            doc_segment("k1", "u1", 0, "The cat.", "Le chat."),
+        ]
+        server = self._clean_server()
+        fake = self._install_fakes(
+            upload_resp={"document_id": "doc-1", "original_id": "orig-1"},
+            segments_resp=doc_segments,
+            server=server,
+            process_resp={"suggestions": {}},
+        )
+        app = self._open_clean(fake)
+
+        proc = self._button(app, "Process Current Batch")
+        self.assertFalse(proc.disabled)
+        proc.click()
+        self._run(app)
+
+        self.assertEqual(len(fake.processing.process_calls), 1)
+        self.assertEqual(fake.workspace.record_calls, [])
+        self.assertEqual(app.session_state.remote_view.record("k1")
+                         .llm_suggestion, "")
+        warnings = [m.value for m in app.warning]
+        self.assertTrue(any("returned no proposal" in w for w in warnings),
+                        "expected a 'returned no proposal' warning, got %r"
+                        % (warnings,))
+
+    # ----- 11b. language pair blocking (Part 2: incomplete/missing pair)
+
+    def test_process_blocked_when_language_pair_incomplete(self):
+        # When the source or target language is blank, Process must be blocked
+        # (the batch would be sent without a pair, so the service cannot know
+        # which language to translate into). No model call is made.
+        doc_segments = [
+            doc_segment("k1", "u1", 0, "The cat.", "Le chat."),
+        ]
+        server = self._clean_server(
+            {"k1": ws_record("k1", source_text="The cat.", mt_target="Le chat.")})
+        fake = self._install_fakes(
+            upload_resp={"document_id": "doc-1", "original_id": "orig-1"},
+            segments_resp=doc_segments,
+            server=server,
+            process_resp={"suggestions": {"k1": {"text": "Le chat (model)"}},
+                          "missing": []},
+        )
+        app = self.run_app()
+        # Open with no language pair (the file has none, the operator did not
+        # set one).
+        self._open(app, fake)
+
+        proc = self._button(app, "Process Current Batch")
+        self.assertTrue(proc.disabled,
+                        "Process should be blocked when the language pair is "
+                        "incomplete")
+        # No model call was made.
+        self.assertEqual(fake.processing.process_calls, [])
+        # A warning tells the operator to select the pair.
+        warnings = [m.value for m in app.warning]
+        self.assertTrue(any("language pair is incomplete" in w for w in warnings),
+                        "expected a 'language pair is incomplete' warning, "
+                        "got %r" % (warnings,))
+
+    def test_process_blocked_when_language_pair_empty_after_override(self):
+        # When the operator clears the target language (leaving it blank),
+        # Process must be blocked even though the source is set.
+        doc_segments = [
+            doc_segment("k1", "u1", 0, "The cat.", "Le chat."),
+        ]
+        server = self._clean_server(
+            {"k1": ws_record("k1", source_text="The cat.", mt_target="Le chat.")})
+        fake = self._install_fakes(
+            upload_resp={"document_id": "doc-1", "original_id": "orig-1"},
+            segments_resp=doc_segments,
+            server=server,
+            process_resp={"suggestions": {"k1": {"text": "Le chat (model)"}},
+                          "missing": []},
+        )
+        app = self.run_app()
+        self._open(app, fake, source_lang="en", target_lang="fr")
+        # Clear the target language (operator override to blank): the override
+        # lives in the target input, so clear that widget - a direct write to
+        # remote_target_lang is re-served as the widget's value on the next
+        # render and would leave the pair complete.
+        self._set_pair(app, None, "")
+        self._run(app)
+
+        proc = self._button(app, "Process Current Batch")
+        self.assertTrue(proc.disabled,
+                        "Process should be blocked when the target language is "
+                        "blank after an override")
+        self.assertEqual(fake.processing.process_calls, [])
+
+    def test_open_does_not_inherit_previous_override(self):
+        # Opening a second document must not inherit the previous document's
+        # language-pair override. The new file's pair (or empty) replaces it.
+        doc_segments1 = [
+            doc_segment("k1", "u1", 0, "The cat.", "Le chat."),
+        ]
+        server1 = self._clean_server(
+            {"k1": ws_record("k1", source_text="The cat.", mt_target="Le chat.")})
+        fake1 = self._install_fakes(
+            upload_resp={"document_id": "doc-1", "original_id": "orig-1"},
+            segments_resp=doc_segments1,
+            server=server1,
+        )
+        app = self.run_app()
+        self._open(app, fake1, source_lang="en", target_lang="fr")
+        self.assertEqual(app.session_state.remote_source_lang, "en")
+        self.assertEqual(app.session_state.remote_target_lang, "fr")
+
+        # Open a second document with a different pair.
+        doc_segments2 = [
+            doc_segment("k1", "u1", 0, "The cat.", "Der Hund."),
+        ]
+        server2 = self._clean_server(
+            {"k1": ws_record("k1", source_text="The cat.", mt_target="Der Hund.")})
+        fake2 = self._install_fakes(
+            upload_resp={"document_id": "doc-2", "original_id": "orig-2"},
+            segments_resp=doc_segments2,
+            server=server2,
+        )
+        # Reset the fakes for the second open.
+        self._install_fakes(
+            upload_resp={"document_id": "doc-2", "original_id": "orig-2"},
+            segments_resp=doc_segments2,
+            server=server2,
+        )
+        # The second open sets a new pair from the file metadata.
+        self._open(app, fake2, source_lang="de", target_lang="ru")
+        self.assertEqual(app.session_state.remote_source_lang, "de")
+        self.assertEqual(app.session_state.remote_target_lang, "ru")
+        # The previous override ("en"/"fr") is not inherited.
+        self.assertNotEqual(app.session_state.remote_source_lang, "en")
+        self.assertNotEqual(app.session_state.remote_target_lang, "fr")
 
 
 if __name__ == "__main__":

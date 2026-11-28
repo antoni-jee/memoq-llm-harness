@@ -17,7 +17,7 @@ through the processing service and persists the proposals, and "Apply proposal"
 moves one row's model proposal into its editable text as an unsaved draft. An
 "Export Valid MQXLIFF" action writes the saved human text (never the proposal) to
 a fresh file through the document service. A per-row "Rerun" re-runs one segment
-against the model and stores its new proposal. A separate "Analyse my
+against the model and stores its new proposal. A separate "Analyze my
 corrections" action asks the processing service to critique the *stored*
 corrections and shows the result (operator warnings, then a brief) in its own
 analysis slot, without overwriting the operator's translation. There is no tag
@@ -46,6 +46,7 @@ from remote_workflow import (
     sync_drafts_from_widgets, unsaved_count, conflicted_keys, conflict_fields,
     edited_fields, cell_seed, _drafts_for, row_location,
     remote_text_widget_key, remote_comment_widget_key,
+    remote_source_lang_widget_key, remote_target_lang_widget_key,
     remote_test_connection,
     remote_model_test, remote_model_list, remote_invalidate_stale_model_list,
     STUB_PRESET_LABEL, process_remote_batch,
@@ -301,6 +302,33 @@ def render_remote_sidebar() -> None:
         col_a, col_b = st.columns(2)
         col_a.metric("Segments", counts.get("active", 0))
         col_b.metric("Batches", view.batch_count)
+
+        # Language pair: read from the file's <file> metadata at Open and sent
+        # with every batch (source_lang/target_lang). It is shown here and
+        # editable, so the operator can override it; a missing or ambiguous pair
+        # is held empty and a warning asks the operator to select it, so no
+        # language (e.g. Russian) is substituted silently. The keys re-key on a
+        # new Open, so a new file's pair replaces the previous override.
+        st.subheader("Language pair")
+        st.caption("Read from the file's MQXLIFF metadata at Open and sent with "
+                   "every batch. Override it if the file's pair is wrong or "
+                   "missing.")
+        pair_src, pair_tgt = st.columns(2)
+        with pair_src:
+            ss.remote_source_lang = st.text_input(
+                "Source language", value=ss.get("remote_source_lang", ""),
+                key=remote_source_lang_widget_key(),
+                help="e.g. en or en-US. Sent as the request's source_lang.")
+        with pair_tgt:
+            ss.remote_target_lang = st.text_input(
+                "Target language", value=ss.get("remote_target_lang", ""),
+                key=remote_target_lang_widget_key(),
+                help="e.g. de or de-DE. Sent as the request's target_lang.")
+        if not (ss.remote_source_lang or "").strip() \
+                or not (ss.remote_target_lang or "").strip():
+            st.warning("The language pair is incomplete; select a source and a "
+                       "target language above so the batch is sent to the right "
+                       "pair. It is not substituted automatically.")
 
         st.header("3. Changes")
         st.caption("Edits are drafts until you click Save. A browser refresh "
@@ -589,7 +617,7 @@ def render_remote_grid() -> None:
         apply_remote_corrections(batch_index)
         st.rerun()
 
-    # "Analyse my corrections": the remote analog of the local "AI Analysis of
+    # "Analyze my corrections": the remote analog of the local "AI Analysis of
     # Your Corrections". A separate, read-only action (like "Apply Changes &
     # Calculate Diffs", unlike "Copy proposal"): it reads the *stored*
     # corrections a prior apply made, asks the processing service to critique
@@ -607,15 +635,30 @@ def render_remote_grid() -> None:
             st.error("**%s**\n\n%s" % (OPERATOR_WARNING_HEADING, warnings))
         st.markdown(brief or analysis)
     else:
-        st.caption("Apply a batch, then analyse your corrections to see what "
+        st.caption("Apply a batch, then analyze your corrections to see what "
                    "your edits imply.")
-    st.caption("Analyse runs the model over this document's stored corrections "
+    st.caption("Analyze runs the model over this document's stored corrections "
                "- the records a prior 'Apply Changes & Calculate Diffs' made - "
                "and reports issues in your edits without changing them. The "
                "result is kept in a separate slot, not your translation. If the "
-               "store outcome is uncertain, Reload to reconcile before analysing "
+               "store outcome is uncertain, Reload to reconcile before analyzing "
                "again.")
-    if st.button("Analyse my corrections", width='stretch',
+    # Show which engine this action runs. Before the first call, show the
+    # selected preset (not the old /readyz value, which is a service probe,
+    # not this call's engine). After a call, show the response engine if the
+    # service returned one; if it did not, say so (don't guess, don't fall
+    # back to /readyz).
+    last_engine = ss.get("remote_last_analysis_engine")
+    if last_engine:
+        engine_label = "%s (from the last analysis response)" % last_engine
+    elif ss.get("remote_model_preset") == STUB_PRESET_LABEL:
+        engine_label = "stub - stored machine translation (no model call)"
+    else:
+        preset = ss.get("remote_model_preset", "") or "(no preset)"
+        model = getattr(ss.remote_model_config, "model", "") or "(no model)"
+        engine_label = "Selected preset: %s / %s (not yet run)" % (preset, model)
+    st.caption("Engine: %s." % engine_label)
+    if st.button("Analyze my corrections", width='stretch',
                  disabled=not view.corrections,
                  help="Critique the stored corrections without changing your "
                       "translation - a separate action from 'Copy proposal'."):

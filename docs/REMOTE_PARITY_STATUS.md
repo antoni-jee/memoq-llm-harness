@@ -6,19 +6,23 @@ worktree `C:\memoq-harness\memoq-harness-qwen`. Do not reset/clean.
 
 ## Factual state
 
-- HEAD `bb7ff6313e0c472b6274ee5297512338f0cc4994` (`chore: snapshot remote
-  workflow for review`), branch `review/remote-parity-snapshot`.
+- HEAD `d045447` (`feat: checkpoint remote workflow parity and acceptance`),
+  branch `review/remote-parity-snapshot`. (Prior HEAD `bb7ff63` `chore: snapshot
+  remote workflow for review`; the baseline for the checkpoint-224 diff is
+  `d045447`.)
 - Changed vs HEAD (diffstat, approximate; reconcile against `git diff` on
   resume): `remote_workflow.py`, `remote_ui.py`, `tests/test_remote_edit.py`,
-  `tests/test_remote_app.py` plus `.claude/settings.local.json` — Apply (A),
-  Export (B), per-row Rerun/Process (C), the Stage E "Editorial context"
-  forwarding, and the pre-existing Stage F apply backend. Also untracked:
-  `docs/REMOTE_PARITY_PLAN.md`, `docs/REMOTE_PARITY_STATUS.md`, `scripts/`,
-  `QWEN.md`, `.agents/`, `.claude/skills/`, `.qwen/`, 3
-  `tests/fixtures/*.mqxliff`. None reset/cleaned. The per-item tiers and the
-  agreed order after option 5 are in the **Option-5 status** section; the
-  per-stage evidence sections below are kept but their "last OK" counts are
-  historical — see that section's checkpoint note.
+  `tests/test_remote_app.py`, `docs/acceptance_tests.md` plus
+  `.claude/settings.local.json` — Apply (A), Export (B), per-row Rerun/Process
+  (C), the Stage E "Editorial context" forwarding, the language-pair guard +
+  no-proposals / override-reset (checkpoint 224), and the pre-existing Stage F
+  apply backend. Also untracked: `docs/REMOTE_PARITY_PLAN.md`,
+  `docs/REMOTE_PARITY_STATUS.md`, `scripts/`, `QWEN.md`, `.agents/`,
+  `.claude/skills/`, `.qwen/`, 3 `tests/fixtures/*.mqxliff`. None
+  reset/cleaned. The per-item tiers and the agreed order after option 5 are in
+  the **Option-5 status** section; the per-stage evidence sections below are
+  kept but their "last OK" counts are historical — see that section's
+  checkpoint note.
 
 ## Completed stages + evidence
 
@@ -66,6 +70,62 @@ worktree `C:\memoq-harness\memoq-harness-qwen`. Do not reset/clean.
   server-side storage, no termbase editor (all out of scope).
 
 ## Last test commands + results
+
+Checkpoint **224** (language-pair guard + no-proposals + override-reset,
+offline-tested; the "close the diff" step, baseline HEAD `d045447`): the
+working-tree diff on top of checkpoint 223 adds a language-pair guard to
+Process/Rerun and the no-proposals / override-reset tests. `remote_workflow.py`:
+`_mqxliff_language_pair` (parse the MQXLIFF `<file>` metadata -> (source, target)
+with NO silent substitution — a blank/ambiguous pair returns `("", "")`),
+`remote_open` sets `ss.remote_source_lang`/`ss.remote_target_lang` (reset to `""`
+then re-derived from the file on every Open), `_remote_context_block` forwards
+`source_lang`/`target_lang` to all 3 Process call sites, and
+`_lang_pair_block_reason` (a blank source or target -> block, NO model call) is
+re-checked at all 4 sites (`process_block_reason`, the `process_remote_batch`
+backstop, `process_block_reason_for_row`, `rerun_block_reason`); the widget keys
+embed `remote_widget_gen` (bumped each Open) so an operator override does not
+survive a new Open. `remote_ui.py`: the language-pair subheader (two re-keyed
+`text_input`s + an incomplete-pair `st.warning`), the Analyze engine label (3
+cases — the actual response engine / the stub / the selected preset, NOT the
+`/readyz` probe before the first call), and the "Analyse"->"Analyze" rename. New
+tests in `tests/test_remote_app.py` (6, 42->48):
+`test_en_de_document_forwards_de_target_in_process_call`,
+`test_process_blocked_when_language_pair_incomplete`,
+`test_process_blocked_when_language_pair_empty_after_override`,
+`test_open_does_not_inherit_previous_override`,
+`test_no_proposal_message_names_the_segments_when_missing`,
+`test_no_proposal_message_without_missing_list`. `tests/test_remote_edit.py`
+gains the `_set_pair` helper + `source_lang`/`target_lang` on `start` (no new
+test methods, 79 unchanged). **GAP (reported, not fixed):** per-row Process
+(`process_block_reason_for_row`) and Rerun (`rerun_block_reason`) carry the guard
+in code (verified at the two sites) but have NO dedicated block-path test — the
+existing per-row/Rerun tests run with a complete pair, so the incomplete-pair
+block for those two paths is confirmed by code inspection, not by a test. Per-
+suite results: `tests.test_processing_service` 41 OK (unchanged),
+`tests.test_workspace_service` 62 OK (unchanged), `tests.test_remote_app` 48 OK
+(+6), `tests.test_remote_edit` 79 OK (unchanged), `tests.test_remote_view` 8 OK
+(unchanged), `tests.test_remote_client` 57 OK (unchanged). All six suites run
+together: **295 OK, exit 0** (289 at checkpoint 223, +6), 132.9 s. `git diff
+--check` clean (only a CRLF line-ending warning on `docs/acceptance_tests.md`).
+No live LLM call; no Dockerfile/Helm/CI/CD or DO14 work; no commit/push. The
+`qwen3:4b` live 502 smoke remains OPEN (not retried). Commands:
+`.venv\Scripts\python.exe -m unittest tests.test_processing_service
+tests.test_workspace_service tests.test_remote_app tests.test_remote_edit
+tests.test_remote_view tests.test_remote_client`.
+
+Checkpoint **225** (operator manual run on Remote Lab, 2026-11-28): the
+operator ran Stop-RemoteLab then Start-RemoteLab; Streamlit is accessible
+again. **B / memoQ import = Pass** for this file and run: the stub-processing
+result was successfully imported back into memoQ (operator confirmed the re-
+import). NOT marked: separate inline-tag check or specific manual edit in
+memoQ (not confirmed); the synthetic `sample.mqxliff` Fail (`Tool element is
+not found`) is history, not a criterion. **G / Save–Restore after Stop→Start =
+Pass** for the verified workspace: after re-opening, the operator confirmed the
+saved changes are in place. **G is NOT closed**: the real model was not called
+and the old 502 was not retried. No code or test change since checkpoint 224;
+offline base unchanged at 295 OK, exit 0. `git diff --check` clean (CRLF-only
+warning). No live LLM call; no DO14 work. This checkpoint records the manual
+results only; it does not change the offline test base.
 
 Checkpoint **223** (E.2 narrow preservation check closed + offline-tested; the
 "prepare acceptance" step of the option-5 order — NOT a live G run): the narrow
@@ -1071,3 +1131,139 @@ local Streamlit UI on `127.0.0.1:8502` with `HARNESS_BACKEND=remote` + the three
 backend URLs. Stop/Status: `scripts\Stop-RemoteLab.ps1`, `scripts\Status-RemoteLab.ps1`;
 diagnostics `scripts/remote-lab-diag.py`. Stub = "Test backend (stub)". No
 credential or DB string printed or committed.
+
+## Part 4 — path from candidate to deployment (documentation only)
+
+This section is a documentation pass; it does not implement anything. It is
+based on a narrow check of the existing plans, docs, and `scripts/` as of the
+2026-11-28 diff-on-top of `d045447`. No target infrastructure, versions, or
+timelines are guessed. Where an artifact could not be confirmed on the narrow
+check, it is marked "не подтверждено".
+
+### 4.1 — What exists for the test stand (Remote Lab)
+
+Confirmed present in `scripts/` (untracked, local-only):
+
+- `Start-RemoteLab.ps1` / `Stop-RemoteLab.ps1` / `Status-RemoteLab.ps1` — entry
+  points (PowerShell 4.0).
+- `remote-lab.common.ps1` — shared helpers.
+- `Start-Claude-Ollama.ps1` — optional Ollama launcher (not used by the offline
+  pass; no Ollama or Qwen changes were made in this diff).
+- `remote-lab-diag.py` — diagnostic script.
+- `lab/labctl.sh` — service control script (run on the VM, not locally).
+- `lab/env.service.sh.example` — environment template for VM services.
+- `lab/README.md` — lab operating notes.
+- `REMOTE-LAB-LIMITATIONS.md` — records the four acceptance gates that pass
+  live (Start/Start/Stop cycle, foreign-port conflict-exit, SSH/backend/
+  preflight failure -> nonzero exit, Stop touches only this launch's UI tree and
+  the three recorded VM service pids).
+
+Remote Lab topology (from `scripts/` and `PROJECT_CONTEXT.md`): 4 SSH tunnels
+(18101->8101, 18102->8102, 18103->8103, 15432->5432); local Streamlit at
+127.0.0.1:8502. The lab owns only processes it starts; a pre-existing tunnel is
+not claimed and is left running by Stop.
+
+What the test stand provides for a new Remote Lab run:
+- A working start/stop/status lifecycle for the local UI + 3 VM services.
+- A dual health check (`/_stcore/health`=200 AND document `/healthz`=200).
+- A preflight gate (SSH, backend, ports) before Start.
+- No Dockerfile, no Helm chart, no CI/CD pipeline, no IaC. These are absent
+  from `scripts/` and from the entire repo on the narrow check.
+
+### 4.2 — What exists for DO14
+
+DO14 references are documentation-only. No implementation files exist in the
+repository (confirmed on the narrow check). References found:
+
+- `README.md` L13-14, L544-545: lists the planned stack as proposals, not
+  approved decisions.
+- `PROJECT_CONTEXT.md` L9, L30-31, L58-59, L356-357, L361, L381-389: names the
+  6 planned milestones (service extraction, containers, Helm/K8s/CI-CD,
+  IaC/DNS/TLS/FluxCD, observability/backup, portfolio packaging).
+- `REMOTE_PARITY_PLAN.md` L17, L349: "DO14 only after the application is
+  complete and published to GitHub — not in this pass."
+- `SESSION_HANDOFF.md` L125, L333, L429, L432: same scope note.
+- `QWEN.md` L75, `CLAUDE.md` L55: "No Dockerfiles, Helm, CI/CD or other DO14
+  work" in this pass.
+
+What exists: 6 milestone descriptions in docs. What is missing: every
+implementation artifact — no Dockerfile, no `docker-compose.yml`, no Helm
+chart, no `.gitlab-ci.yml`, no IaC, no CI/CD, no FluxCD config, no observability
+stack, no backup/restore procedure, no portfolio packaging. None of these are
+confirmed present on the narrow check.
+
+### 4.3 — Decisions and access needed from the user
+
+Before any DO14 work can begin, the user must decide or provide:
+
+1. **Approval to start DO14**: the plans state DO14 begins only after the
+   application is complete and published to GitHub. The current state is a
+   local diff on top of `d045447`; it is not published. The user must confirm
+   the application is "complete enough" to start DO14.
+2. **Target infrastructure**: the plans name containers, Helm/K8s, GitLab
+   CI/CD, IaC, DNS/TLS, FluxCD, observability, backup/restore. No specific
+   cloud provider, cluster, or region is named. The user must choose or
+   confirm the target environment.
+3. **Service version agreement**: the plans say "live HTTP with the stub +
+   PostgreSQL at the agreed service versions" (G section). No versions are
+   recorded in the repo. The user must agree the versions.
+4. **GitLab access**: CI/CD and a GitLab Runner in Kubernetes require a GitLab
+   instance and a Runner. The user must provide or confirm access.
+5. **DNS/TLS and FluxCD access**: these are named in the plan but not set up.
+   The user must provide or confirm.
+6. **Observability and backup/restore**: named in the plan; no tooling
+   confirmed. The user must decide the stack.
+7. **Live-model smoke permission**: the G section says "a separate
+   authorization for infrastructure" is needed before any live calls. The
+   old 502 is not retried. The user must authorize if a live smoke is wanted.
+8. **GitHub publication**: DO14 depends on the application being published to
+   GitHub. The current state is a local diff; no remote is pushed. The user
+   must confirm the publication target and timing.
+
+### 4.4 — What blocks the test stand vs. production
+
+**Test stand (Remote Lab) — what blocks a new run:**
+- The lab scripts are present and the four acceptance gates pass live
+  (confirmed in `REMOTE-LAB-LIMITATIONS.md`). A new Remote Lab run for this
+  candidate needs only: (a) the candidate diff applied to the lab's working
+  copy, (b) the lab started via `Start-RemoteLab.ps1`, (c) the preflight gate
+  to pass. No Dockerfile, Helm, or CI/CD is needed for the test stand.
+- The "open a new SSH tunnel" branch is wired but not exercised live
+  (`REMOTE-LAB-LIMITATIONS.md` item 2). A clean machine with no pre-existing
+  tunnel would take that branch; it is not confirmed to work.
+- PowerShell 4.0 (not 5.1): the launch uses `Start-Process` workarounds. This
+  is a known limitation, not a blocker for the verified cycle.
+
+**Production — what blocks deployment:**
+- No Dockerfile, no `docker-compose.yml`, no Helm chart, no `.gitlab-ci.yml`,
+  no IaC, no CI/CD, no FluxCD, no observability, no backup/restore. All of
+  these are missing (confirmed on the narrow check).
+- No published GitHub repo with the candidate code.
+- No agreed service versions.
+- No target infrastructure chosen.
+- The old 502 live-model smoke is open; it is not a blocker for deployment
+  per se (the stub + PostgreSQL path is offline-tested), but it is a blocker
+  for a "live production smoke" acceptance.
+- No one-click export, no inline-diff, no Apply all. These are out of scope
+  for this pass and are not blockers for a minimal deployment, but they are
+  absent from the candidate.
+
+### 4.5 — Summary: what is ready vs. not ready
+
+**Ready for review (this candidate):**
+- Language-pair guard (4 call sites, 6 new tests).
+- No-proposals 3-case distinction.
+- Analyze engine label (3 cases).
+- Offline test base: 295 OK, exit 0.
+- `git diff --check`: clean (CRLF-only warning).
+- Documentation: `acceptance_tests.md` Part 3, `REMOTE_PARITY_STATUS.md`
+  Checkpoint 224 + this Part 4.
+
+**Not ready (requires user decisions or separate authorization):**
+- DO14: all 6 milestones are documentation-only; no implementation.
+- Test stand: the "new SSH tunnel" branch is unexercised; a clean-machine run
+  is not confirmed.
+- Production: no containers, no CI/CD, no IaC, no observability, no backup.
+- Live-model smoke: open (502 not retried; no authorization).
+- Browser 403: not investigated (not a blocker for offline acceptance, but
+  noted as open).

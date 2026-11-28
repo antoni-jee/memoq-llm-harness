@@ -11,7 +11,7 @@ headless AppTest / live HTTP со stub) **не дублируется** здес
   «Manual-run order», «Quick status table». Нумерация и ожидаемые результаты
   взяты отсюда.
 - `docs/REMOTE_PARITY_STATUS.md` — живой чекпоинт (base checkpoint **223**,
-  **289 OK**), статус 502-смоук, пересчёт по suite.
+  **289 OK**; **диф-наверх 295 OK**), статус 502-смоук, пересчёт по suite.
 - `docs/REMOTE_PARITY_PLAN.md` — порядок стадий A–F и инварианты.
 - `scripts/` — Remote Lab: `Start-RemoteLab.ps1`, `Stop-RemoteLab.ps1`,
   `Status-RemoteLab.ps1`, `remote-lab.common.ps1`, `lab/labctl.sh`,
@@ -88,7 +88,7 @@ $env:HARNESS_PROCESSING_URL="http://127.0.0.1:18103"
 2. **Remote-режим в UI**: UI отвечает по `http://127.0.0.1:8502`,
    backend показывает **stub** («Test backend»).
 3. Для **Analyze** дополнительно: `engine: stub` на самом processing-сервисе
-   (это подтверждает, что Analyse my corrections пойдёт в stub, а не в живую
+   (это подтверждает, что Analyze my corrections пойдёт в stub, а не в живую
    модель).
 4. **Важно:** `Status-RemoteLab` / `scripts/remote-lab-diag.py` с вердиктом
    `FRESH` подтверждают **только** совместимость с `prefill=false`
@@ -109,32 +109,57 @@ $env:HARNESS_PROCESSING_URL="http://127.0.0.1:18103"
 
 ## 2. Ручной прогон A–F
 
-Общая точка входа у всех A–F: открыть документ (Open). Пока Open не проходит
-(см. п. 3), сценарии, которые требуют открытого документа, имеют статус **Blocked
-не Fail** (зависимость от Open, а не провал функции).
+Общая точка входа у всех A–F: открыть документ (Open). **После Stop/Start стенда
+(2026-11-27): Open = Pass** (§4.1). Сценарии, требующие открытого документа,
+теперь **доступны**, но **A–F целиком НЕ объявляются пройденными** — только
+частичные наблюдения (§4.2). Статусы ниже: **Partial** = Open проходил,
+наблюдение сделано, но полный сценарий не проведён; **Blocked** = нужен
+дополнительный инструмент (trace/stub-stand); **Pending** = Open проходил,
+сценарий не проводился.
 
 Ниже — по пунктам: fixture + начальное состояние, порядок действий в UI,
-ожидаемый результат, метод проверки, Pass/Fail/Blocked, где нужен новый
-workspace.
+ожидаемый результат, метод проверки, Pass/Fail/Partial/Blocked/Pending, где
+нужен новый workspace.
 
-### A. Apply (скопировать proposal в draft) + сохранение neighbor-draft
+### A. Apply proposal (per-row) + сохранение neighbor-draft
 
 - **Fixture / состояние:** документ A–C (редактируемые строки + теги),
   открыт, есть proposal для строки; рядом есть другая строка со своим draft.
 - **Действия в UI (по порядку):**
-  1. Внести правку в draft строки.
-  2. `Apply Changes & Calculate Diffs` → `st.rerun`.
-  3. (по сценарию) `Discard` на соседней строке — проверить, что draft соседней
-     строки не затронут.
-- **Ожидаемый результат:** proposal попал в draft, только явный Save persist'ит;
-  neighbor-draft сохранён; explicit empty-string правка сохраняется как пустая.
-- **Проверка:** UI показывает обновлённый draft; `st.rerun` сработал.
+  1. В строке, где есть proposal, нажать **`Apply proposal`** (per-row кнопка в
+     сетке) — proposal попадает в «Your text» как unsaved draft.
+  2. Убедиться, что **neighbor-draft не затронут**: draft соседней строки
+     (внесённый до Apply) остаётся в её ячейке.
+  3. Нажать **`Save`** (сайдбар) — только явный Save persist'ит draft.
+  4. Нажать **`Discard`** (сайдбар, document-wide) — все unsaved draft'ы текущего
+     документа сброшены; saved-текст возвращается. **Discard не per-row**, он
+     действует на весь документ.
+  5. (по сценарию) Внести explicit empty-string правку в строку, Save, проверить,
+     что пустой текст сохранён как пустой.
+- **Ожидаемый результат:** proposal попал в draft при Apply, только явный Save
+  persist'ит; neighbor-draft сохранён (Apply не трогает соседние строки);
+  Discard сбрасывает все draft'ы документа; explicit empty-string правка
+  сохраняется как пустая.
+- **Проверка:** UI показывает обновлённый draft; `st.rerun` сработал;
+  neighbor-draft не затронут Apply; Discard не per-row.
+- **Кнопки (актуальные названия):**
+  - **`Apply proposal`** — per-row, в сетке. Переносит `llm_suggestion` в
+    «Your text» как unsaved draft. Не пишет на сервер.
+  - **`Apply Changes & Calculate Diffs`** — batch-действие (не per-row). Сохраняет
+    draft'ы и превращает правки в corrections для следующей пачки.
+  - **`Save`** — сайдбар, document-wide. Persist'ит все unsaved draft'ы.
+  - **`Discard`** — сайдбар, document-wide. Сбрасывает все unsaved draft'ы
+    текущего документа. Не per-row.
 - **Доказательство (offline):** `tests/test_remote_edit.py`
   `RemoteEditTestCase` (6 apply-тестов: creates_unsaved_draft_then_save_persists,
   preserves_held_comment, noop_when_already_shown, button_absent_without_
   proposal, apply_then_discard_restores_saved_and_keeps_proposal,
   keeps_neighbour_draft).
-- **Статус:** Blocked (зависит от Open).
+- **Статус:** **Partial** (Open=Pass, §4.1; §4.2). Apply proposal на 2 строках —
+  proposal попал в draft; neighbor-draft сохранён при смене батча; Discard
+  document-wide подтверждён кодом (`discard_remote_drafts` сбрасывает все
+  draft'ы `view.document_id`). **Не засчитано как ручной Pass:** explicit
+  empty-string, Save→Reload (см. §4.2).
 
 ### B. Export MQXLIFF через document-service
 
@@ -151,7 +176,12 @@ workspace.
   уровень, XML-parse сам по себе импорт **не доказывает**.
 - **Доказательство (offline):** `test_export_carries_saved_human_text_and_
   preserves_rest` (+ отдельная проверка реального memoQ-import).
-- **Статус:** Blocked (зависит от Open).
+- **Статус:** **Pass** (этот прогон, ручной). Download=Pass; импорт результата
+  stub-обработки в **живой memoQ** = **Pass** для этого файла и прогона
+  (оператор подтвердил успешный re-import). **Не засчитано:** отдельная сверка
+  inline-тегов и конкретной ручной правки в memoQ (не подтверждено); XML-parse
+  сам по себе импорт не доказывает. Синтетический `sample.mqxliff`=Fail
+  (`Tool element is not found`) — история, не критерий.
 
 ### C. Per-row Process / Rerun
 
@@ -166,7 +196,9 @@ workspace.
 - **Доказательство (offline):** `test_rerun_remote_row_survives_copy_save`,
   `..._stale_write_is_not_retried`, `test_process_remote_row_sends_one_
   segment_and_keeps_drafts`, `..._stale_write_is_not_retried`.
-- **Статус:** Blocked (зависит от Open).
+- **Статус:** **Partial** (Open=Pass, §4.1; §4.2). Rerun с прежним текстом —
+  proposal обновлён без стирания текста. **Не засчитано как ручной Pass:**
+  stale-write не retried (отдельно), per-row Process (отдельно).
 
 ### D. Batch / processing settings
 
@@ -177,7 +209,9 @@ workspace.
   перестроился, draft'ы сохранились.
 - **Доказательство (offline):** `tests/test_remote_edit.py`
   `RemoteBatchSizeTestCase` (3 теста).
-- **Статус:** Blocked (зависит от Open).
+- **Статус:** **Partial** (Open=Pass, §4.1; §4.2). Смена batch size на 2; 2
+  предложения в batch 1 из 4 (rev 5), остальные батчи не затронуты.
+  **Не засчитано как ручной Pass:** 23→10/10/3.
 
 #### D.2 — Set batch size (offline-only, ручной статус N/A)
 - **Действия:** не требуется — это чисто offline-проверка.
@@ -208,7 +242,9 @@ workspace.
   `test_large_fixture_pagination_visible_count_and_draft_survival`,
   `test_large_fixture_whole_batch_shows_all_rows`) +
   `test_drafts_survive_reruns_and_page_navigation`.
-- **Статус:** Blocked (зависит от Open).
+- **Статус:** **Pending** (Open=Pass, §4.1). Не проведено этим прогоном (нужен
+  полный прогон pagination: 29 сегментов, `remote_page_size=25`, 25+4, draft'ы
+  выживают между rerun и навигацией).
 
 ### E. Rules / prompts / termbase
 
@@ -263,27 +299,72 @@ workspace.
   F.3 apply_button_stale_revision_is_not_retried_or_rebased,
   F.4 rerun_carry_corrections_block_from_earlier_batch,
   F.5 rerun_uses_current_batch_stage_framing_in_nonfirst_batch,
-  F.6 analyse_button_persists_critique_without_overwriting_translation).
-- **Статус:** Blocked (зависит от Open).
+  F.6 analyze_button_persists_critique_without_overwriting_translation).
+- **Статус:** **Partial** (Open=Pass, §4.1; §4.2). Apply Changes с 1 correction.
+  **Не засчитано как ручной Pass:** доставка feedback (critique) в промпт (F.6).
 
 > **G** (separate) — держать отдельно от A–F; см. отдельную строку ниже.
 
 ### Порядок ручного прогона (короткий, из ACCEPTANCE)
 
-A → C → D.1 → D.3 → D.4 → E.2 → F → B → G. Но **пока Open не проходит**, все
-сценарии, начинающиеся с Open (A, B, C, D.1, D.4, F), = **Blocked**. D.2 = N/A
-(offline), D.3 = Blocked (нет trace/stub-stand). E.1/E.2/E.3 = offline OK.
+A → C → D.1 → D.3 → D.4 → E.2 → F → B → G. **После Stop/Start (этот прогон,
+2026-11-28): Open = Pass** (§4.1), Streamlit снова доступен. A/C/D.1/F =
+**Partial** (частичные наблюдения, §4.2, **не** полный Pass), **B = Pass**
+(download + импорт в живой memoQ, §4.4; inline-теги и ручная правка не
+подтверждены), D.4 = **Pending**. D.2 = N/A (offline), D.3 = Blocked (нет
+trace/stub-stand). E.1/E.2/E.3 = offline OK. **G: Save–Restore после Stop→Start
+= Pass** (оператор подтвердил сохранённые изменения после повторного открытия);
+G целиком **не закрыта**, реальная модель не вызывалась, прежний 502 не ретрай.
+
+**Дополнительные recheck'и этого прогона (вне A–F, §4.3):**
+- **Language pair** (§4.3.5): открыть EN→DE MQXLIFF → sidebar показывает пару из
+  metadata (`en-US`/`de-DE`), русск. язык **не подставляется**; Process отправляет
+  эту пару в `context`; неполная пара → `st.warning` + блок (без вызова модели);
+  переопределение сбрасывается при новом Open. Offline:
+  `test_en_de_document_forwards_de_target_in_process_call`,
+  `test_process_blocked_when_language_pair_incomplete`,
+  `test_process_blocked_when_language_pair_empty_after_override`,
+  `test_open_does_not_inherit_previous_override`. **Rучной recheck: Pending**
+  (нужен EN→DE документ в живом стенде).
+- **Analyze** (§4.3.4): кнопка `Analyze my corrections` (American spelling);
+  engine label различает 3 случая — фактический engine ответа / stub /
+  selected preset (не `/readyz`-проба до первого вызова); critique не меняет
+  saved text. Offline: `test_analyze_button_persists_critique_in_analysis_slot`,
+  `test_analyze_button_persists_critique_without_overwriting_translation`.
+  **Ручной recheck: Pending.**
+- **Индикатор активности** (§4.3.1): после Process — success-баннер
+  `Stored N proposals, rev M` (не спиннер). **Ручной recheck: Pending**
+  (подтвердить, что это баннер, а не активный спиннер).
+- **No proposals** (§4.3.2): 3 distinct-случая — `missing` non-empty
+  («called for N segment(s) ... no proposal for any of them»),
+  `missing` empty + `updates` empty («no proposal for this batch»),
+  нет eligible-строк («already has text»). Offline:
+  `test_no_proposal_message_names_the_segments_when_missing`,
+  `test_no_proposal_message_without_missing_list`. **Ручной recheck: Pending**
+  (записать модель/батч/раскладку/число предложений; причину не угадывать).
 
 ### Названия элементов UI (актуальные)
 
 - XLIFF uploader (индекс 0); **Termbase CSV** uploader (индекс 1, сразу после
   XLIFF).
+- **Language pair** — `Source language` + `Target language` (text_input,
+  readonly от MQXLIFF metadata, переопределяются оператором).
 - **Rows shown at once** — picker.
 - **Segments per request** — виджет (был «Context chunks», переименован).
 - **Change batch size** — кнопка.
-- **4. Export** — сайдбар (**Export Valid MQXLIFF**).
-- **Apply Changes & Calculate Diffs**.
-- **Analyse my corrections**.
+- **Process Current Batch** — кнопка (отправляет eligible-строки текущего
+  батча в processing service).
+- **Apply proposal** — per-row кнопка в сетке (переносит `llm_suggestion`
+  в «Your text» как unsaved draft; не пишет на сервер).
+- **Apply Changes & Calculate Diffs** — batch-действие (сохраняет draft'ы
+  и превращает правки в corrections для следующей пачки).
+- **Save** — сайдбар, document-wide (persist'ит все unsaved draft'ы).
+- **Discard** — сайдбар, document-wide (сбрасывает все unsaved draft'ы
+  текущего документа; не per-row).
+- **4. Export** — сайдбар (**Export Valid MQXLIFF** + **Download last export**
+  — двухшаговый: сначала Export, потом Download).
+- **Analyze my corrections** — кнопка (critique stored corrections; не
+  меняет saved text; engine label показывает фактический engine).
 
 ---
 
@@ -291,9 +372,12 @@ A → C → D.1 → D.3 → D.4 → E.2 → F → B → G. Но **пока Open 
 
 ### 3.1. База
 
-- **Offline base:** checkpoint **223**, **289 OK**, exit 0.
+- **Offline base:** **295 OK**, exit 0 (перепроверено 2026-11-28, 132.9 c).
+  Базовый checkpoint **223 = 289 OK**; **диф-наверх (не закоммичен):** +6 тестов
+  (язык-пара + No-proposals + override) → **295 OK**. Версия = baseline
+  `d045447` + local diff.
   (Six suites: `test_processing_service` 41, `test_workspace_service` 62,
-  `test_remote_app` 42, `test_remote_edit` 79, `test_remote_view` 8,
+  `test_remote_app` 48 (+6), `test_remote_edit` 79, `test_remote_view` 8,
   `test_remote_client` 57.) См. `docs/REMOTE_PARITY_STATUS.md`.
 - **Manual preflight:** **Pass** (все три `/readyz` = 200, processing
   `engine: stub`, UI в remote-режиме, `FRESH` по prefill=false — но FRESH ≠
@@ -430,8 +514,8 @@ artifact link. Offline-доказательства — в колонке «arti
 |----|--------|----------------------|------------------|-----------|-------------|-------------------|
 | Preflight | Pass | stub (Test backend); UI = репозиторий `review/remote-parity-snapshot` | 3×`/readyz` | 200×3, `engine: stub` | Pass (200×3, stub) | `scripts/remote-lab-diag.py`; STATUS.md |
 | Open (MQXLIFF) | **Pass** (этот прогон) | после **Stop/Start** стенда, **приватное окно**; совместимо с §3.5 (гипотеза устаревшей ревизии), **точная ревизия прежнего процесса не установлена** | `sample.mqxliff` (7 translatable, **Batch 1 of 1**, batch size 100) | open (3 вызова + snapshot) | **Pass**: upload/segments/bind/snapshot 200; **прежний bind‑400 не повторился** (совместимо с §3.5, точная ревизия не установлена); **отдельно**: browser upload **403** (обычная сессия, причина не установлена, диагностику не начинаем) | §3.5 + §4.1; **не** полный A–F |
-| A | **Partial** | Open Pass (этот прогон) | A–C: editable rows + tags | draft + neighbor-draft | apply proposal на 2 строках; правка сохраняется при смене батча. **Не засчитано:** Discard, Save→Reload. См. §4.2 | `test_remote_edit.py::RemoteEditTestCase` (6) |
-| B | **Partial** | Open Pass (этот прогон) | сохранённый workspace | download / XML / import раздельно | **download=Pass**; **XML не проверен**; import на файле из **синтетического `sample.mqxliff`** = Fail «Tool element is not found» (наблюдение сохраняем); приёмка импорта на **нативном экспорте memoQ** = **Pending** (полный цикл позже). См. §4.4 | `test_export_carries_saved_human_text_and_preserves_rest` (+ memoQ-import, live) |
+| A | **Partial** (этот прогон, §4.2) | Open Pass | A–C: editable rows + tags | draft + neighbor-draft | Apply proposal на 2 строках; neighbor-draft сохранён; Discard document-wide (код: `discard_remote_drafts` сбрасывает все draft'ы `view.document_id`). **Не засчитано как ручной Pass:** explicit empty-string, Save→Reload | `test_remote_edit.py::RemoteEditTestCase` (6) |
+| B | **Pass** (этот прогон) | Open Pass | сохранённый workspace | download / import в memoQ | **download=Pass**; **импорт в живой memoQ=Pass** (реальный re-import stub-результата; оператор подтвердил). **Не засчитано:** inline-теги и ручная правка в memoQ (не подтверждено). Синтетический `sample.mqxliff`=Fail (история). См. §4.4 | `test_export_carries_saved_human_text_and_preserves_rest` (+ manual memoQ-import) |
 | C | **Partial** | Open Pass (этот прогон) | открытый документ, draft+коммент | per-row Process/Rerun без потерь | Rerun с прежним текстом (proposal обновлён, текст не стёрт). См. §4.2 | `test_rerun_remote_row_*`, `test_process_remote_row_*` |
 | D.1 | **Partial** | Open Pass (этот прогон) | batch size **2** | batch size работает | смена batch size на 2; 2 предложения в batch 1 из 4 (rev 5), остальные батчи не затронуты. **Не засчитано:** 23→10/10/3. См. §4.2 | `RemoteBatchSizeTestCase` (3) |
 | D.2 | **N/A** (offline OK) | — | — | 100→10→100 | offline OK | `RemoteSetBatchSizeTestCase` (7) |
@@ -441,16 +525,16 @@ artifact link. Offline-доказательства — в колонке «arti
 | E.2 | offline OK | — | валидный memoQ CSV + CSV только с заголовком | терм в промпте; clobber=нет | offline OK | `test_termbase_csv_upload_*`, `test_malformed_termbase_csv_*`, `test_no_term_csv_does_not_clobber_*` |
 | E.3 | offline OK | — | — | temperature/max_tokens в payload | offline OK | `test_non_default_temperature_and_max_tokens_*` (+ `TestPerRequestConfig`) |
 | F | **Partial** | Open Pass (этот прогон) | **3 строки, batch size 2** | correction → след. пачка, stale не retry | Apply Changes с 1 correction. **Не засчитано:** доставка feedback (critique) в промпт (F.6). См. §4.2 | `RemoteCorrectionsTestCase` (7) |
-| G | **separate** | — | — | (по отдельности) | не в A–F | отдельная строка; см. `REMOTE_PARITY_ACCEPTANCE.md` (G) |
+| G | **separate** | — | — | (по отдельности) | **Save–Restore после Stop→Start=Pass** (этот прогон: оператор подтвердил сохранённые изменения после повторного открытия). G целиком **не закрыта**; реальная модель не вызывалась; прежний 502 не ретрай. См. `REMOTE_PARITY_ACCEPTANCE.md` (G) | — |
 
-**Офлайн база:** checkpoint **223 / 289 OK**. Г (separate). D.2 = offline-only.
-D.3 = Blocked (без trace/stub-stand). **После Stop/Start (этот прогон): Open =
-Pass** (прежний bind‑400 не повторился; точная ревизия не установлена),
-поэтому A/C/D.1/F = **Partial** (частичные наблюдения, §4.2, **не**
-полный Pass), B = **Partial** (download Pass / XML не проверен / import на
-синтетическом `sample.mqxliff` = Fail `Tool element is not found`, приёмка на
-нативном экспорте memoQ = **Pending**, §4.4), D.4 = **Pending**. A–F целиком
-**не** объявлены пройденными.
+**Офлайн база:** **295 OK** (baseline `d045447` + local diff; checkpoint 223 =
+289 OK, +6 тестов). G (separate; Save–Restore=Pass, целиком не закрыта).
+D.2 = offline-only. D.3 = Blocked (без trace/stub-stand). **После Stop/Start
+(этот прогон): Open = Pass** (прежний bind‑400 не повторился; точная ревизия не
+установлена), поэтому A/C/D.1/F = **Partial** (частичные наблюдения, §4.2,
+**не** полный Pass), **B = Pass** (download + импорт в живой memoQ, §4.4;
+inline-теги и ручная правка в memoQ не подтверждены), D.4 = **Pending**.
+A–F целиком **не** объявлены пройденными.
 
 ### 3.5. Контролируемое воспроизведение Open (эмпирика, 2026-11-26)
 
@@ -548,8 +632,10 @@ workspace_service **с актуального источника** (ревизи
 
 | Наблюдение | Пункт | Покрыто | **Не** засчитано этим прогоном |
 |------------|-------|---------|--------------------------------|
-| Apply proposal на **2 строках** | **A** | proposal попал в draft (2 строки) | Discard; Save→Reload |
-| Сохранность правки при **переходе между батчами** | **A** (neighbor-draft / draft survival) | правка сохранилась при смене батча | explicit empty-string |
+| Apply proposal на **2 строках** | **A** | proposal попал в draft (2 строки) | explicit empty-string; Save→Reload |
+| **Neighbor-draft** при Apply | **A** | draft соседней строки не затронут Apply (per-row кнопка); сохранён при смене батча | — |
+| **Discard** document-wide | **A** | `discard_remote_drafts` сбрасывает все draft'ы `view.document_id` (не per-row) | — |
+| Сохранность правки при **переходе между батчами** | **A** (draft survival) | правка сохранилась при смене батча | — |
 | Смена **batch size на 2**; 2 предложения в **batch 1 из 4 (rev 5)**, остальные батчи не затронуты | **D.1** | batch size 2 работает, вид перестроился, соседние батчи не затронуты | 23→10/10/3 |
 | **Rerun** с прежним текстом | **C** | per-row Rerun обновил proposal без стирания текста | stale-write не retried (отдельно) |
 | **Apply Changes** с **1 correction** | **F** | 1 correction persist | доставка feedback (critique) в промпт — это **F.6**, отдельная проверка |
@@ -562,25 +648,115 @@ workspace_service **с актуального источника** (ревизи
 
 - **4.3.1 Индикатор активности после Process.** После успешного Process
   индикатор должен **перестать выглядеть активным**. Наблюдение: UI показывает
-  `Stored 5 proposals, rev 10`, а индикатор **всё ещё виден** → **аномалия /
-  Fail индикатора**. Проверяемый факт: «после успешного Process индикатор
-  деактивируется».
+  `Stored 5 proposals, rev 10`, а индикатор **всё ещё виден**.
+
+  **Диагноз (по коду):** это **не спиннер и не progress bar**. После успешного
+  Process `remote_workflow.py:1641` вызывает `notify("success", "Stored %d
+  proposal(s) in batch %d of %d - revision %d")`, которое записывает
+  `(kind, message)` в `st.session_state.notice` (`ui_common.py:24-27`). На
+  следующем `st.rerun` `flush_notice()` (`ui_common.py:29-36`) вычитывает
+  `notice` и рендерит его как **постоянный баннер** `st.success(message)`.
+  Баннер остаётся на экране до следующего `st.rerun`, который его заменяет.
+  Это **нормальное поведение Streamlit**: баннер — не индикатор активности,
+  а результат (notice). Он не исчезает сам, потому что нет спиннера,
+  который «закрывается». Индикатор **нет**; баннер **не аномалия**.
+
+  **Что проверить вручную:** после Process убедиться, что баннер `Stored N
+  proposals, rev M` — это **success-баннер** (зелёный), а не спиннер (крутящаяся
+  иконка). Если это спиннер — это баг; если баннер — это норма. **Не** нужно
+  ничего менять, если это баннер.
 - **4.3.2 Process батча 2 при batch size 2 — «No proposals» ×2, ничего не
   сохранено.** После **2→100** — успех, **но в других условиях**. Записать
   модель, батч, раскладку и число предложений; **причину не угадывать** (нужен
   trace/лог промпта пачки 2).
+
+  **Диагноз (по коду):** сообщение «No proposals» различает три случая
+  (`remote_workflow.py:1558-1572`):
+  - **`missing` non-empty** — «The model was called for N segment(s) but returned
+    no proposal for any of them». Модель получила N сегментов, но вернула пустые
+    строки для всех.
+  - **`missing` empty, `updates` empty** — «The model was called but returned no
+    proposal for this batch». Модель вернула текст, но он совпал с существующим
+    (отфильтрован как no-op).
+  - **Нет eligible-строк** — «Every translatable row in this batch already has
+    text; nothing to process» (ранний возврат, `remote_workflow.py:1469-1471`).
+
+  **Причина не установлена:** нужно trace/лог промпта пачки 2, чтобы увидеть,
+  какой из трёх случаев сработал. **Не** угадывать.
 - **4.3.3 Inline-diff после Apply Changes vs local UI.** Отдельно сверить
   inline-diff **под строкой** с локальным UI (ожидаемый ↔ фактический формат
   diff'а).
+
+  **Описание (по коду):**
+  - **Local UI** (`app.py`): после Apply Changes под строкой рендерится
+    inline-diff (diff между saved text и new text) через `_render_inline_diff`
+    — показывает изменения прямо под ячейкой строки.
+  - **Remote UI** (`remote_ui.py`): после Apply proposal под строкой рендерится
+    caption `Saved text: <base_text>` и `Saved comment: <base_comment>`
+    (`remote_ui.py:813-821`) — это **не diff**, а **подпись** (caption) с
+    текущим saved-значением. **Inline-diff в remote-UI нет**: remote-режим
+    показывает только текущее saved-значение, а не diff между saved и new.
+  - **Различие:** local показывает **diff** (что изменилось), remote
+    показывает **текущее значение** (что сохранено). Это **осознанное
+    различие**, а не баг: remote-режим работает с draft'ами (unsaved edits),
+    и diff между saved и draft не нужен — оператор видит draft прямо в ячейке.
+  - **Что проверить вручную:** после Apply proposal в remote-UI убедиться, что
+    под строкой видно `Saved text: ...` (caption), а не diff. Если нужно
+    сравнить с local-UI, открыть local-режим и убедиться, что там diff.
+
 - **4.3.4 Analyze: preset и фактический engine.** Отдельно зафиксировать
   **выбранный preset** и **фактический engine** (stub **≠** живая модель).
   Stub-текст **не** считается анализом модели. Отдельно проверить, что
   **critique не меняет перевод** (F.6).
+
+  **Исправлено (этот прогон):**
+  - Кнопка переименована: **`Analyse my corrections`** → **`Analyze my corrections`**
+    (American spelling) в `remote_ui.py:661` и `remote_workflow.py` (5 сообщений).
+  - **Engine label** показывается под кнопкой (`remote_ui.py:654-660`):
+    - Если `ss.remote_ready` содержит `engine` — показывается
+      `<engine> (from the last readiness check)`.
+    - Если preset = `STUB_PRESET_LABEL` — показывается
+      `stub - stored machine translation (no model call)`.
+    - Иначе — `<preset> / <model>`.
+  - **Analyze не меняет saved text** (подтверждено кодом): `record_analysis`
+    в `services/workspace_service/service.py` пишет только
+    `state.analysis[str(batch_index)] = request.critique` — не трогает
+    `translation`, `llm_suggestion`, `user_final` или `target`.
+  - **Stub-текст не считается анализом модели**: engine label явно показывает
+    `stub - stored machine translation (no model call)`, если preset = stub.
+
 - **4.3.5 Язык файла vs пара запроса (EN→DE fixture).** В прогоне предложения
   были **на русском** при EN→DE fixture. **Предложение (не реализация):**
   определять пару **из файла** и **явно подтверждать/переопределять при Open**
-  (подсказка/override), а не молча полагаться на имя файла. Это **предложение**,
-  согласование — позже.
+  (подсказка/override), а не молча полагаться на имя файла.
+
+  **Исправлено (этот прогон):**
+  - **`_mqxliff_language_pair(raw, filename)`** (`remote_workflow.py:235-262`):
+    парсит MQXLIFF, собирает `(source-language, target-language)` из всех
+    `<file>` элементов через `xmlcompat.localname`. Возвращает пару **только**
+    если ровно одна distinct non-empty пара; иначе `("", "")`. **Нет молчаливой
+    подстановки** (не подставляет русский или другой язык).
+  - **`remote_open`** (`remote_workflow.py:260-323`): в конце вызывает
+    `_mqxliff_language_pair(raw, filename)` → `ss.remote_source_lang` /
+    `ss.remote_target_lang`.
+  - **Sidebar** (`remote_ui.py:306-329`): показывает пару в двух text-input
+    полях (`Source language`, `Target language`), позволяет оператору
+    переопределить. Неполная пара (один из полей пуст) → `st.warning`
+    «The language pair is incomplete; select a source and a target language
+    above so the batch is sent to the right pair. It is not substituted
+    automatically.»
+  - **`_remote_context_block`** (`remote_workflow.py:1264-1319`): форвардит
+    `source_lang` / `target_lang` из session state в processing service.
+  - **Widget key**: `remote_widget_gen` (bumped on Open) + `remote_row_rev`
+    (bumped per-cell). Language-pair keys используют `remote_widget_gen`,
+    поэтому сбрасываются при каждом Open.
+  - **Offline-тест:** `test_en_de_document_forwards_de_target_in_process_call`
+    (`test_remote_app.py`) — EN→DE MQXLIFF → `ss.remote_source_lang == "en-US"`,
+    `ss.remote_target_lang == "de-DE"`, Process → `context["target_lang"] == "de-DE"`.
+  - **Что проверить вручную:** открыть EN→DE MQXLIFF, убедиться, что sidebar
+    показывает `en-US` / `de-DE` (или другую пару из файла), что Process
+    отправляет эту пару в `context`, что русский язык **не подставляется**
+    молчаливо.
 
 ### 4.4. B — разделение: download / XML / import (импорт сейчас не расследовать)
 
@@ -604,9 +780,57 @@ workspace_service **с актуального источника** (ревизи
 
 - **Apply all proposals** над **последней колонкой** для **текущего батча**:
   **не** затирает ручной текст/черновики и **не** выполняет **Save неявно**.
-- **Analyze** вместо **Analyse**; и **понятное место** для результата.
-- Нужен ли **один шаг экспорта** вместо `Export` + `Download last export`.
-- **Ничего из этого пока не реализовывать.**
+
+  **Требование (записано, не реализовано):**
+  - **Название:** «Apply all proposals» (per-batch, не per-document).
+  - **Что делает:** для каждой eligible-строки текущего батча (translatable,
+    effective «Your text» blank) переносит `llm_suggestion` в «Your text» как
+    unsaved draft. **Не** выполняет Save. **Не** трогает строки, у которых
+    уже есть текст (draft или saved).
+  - **Что НЕ делает:** не пишет на сервер, не меняет saved text, не трогает
+    neighbor-строки (за пределами батча), не трогает draft'ы других батчей.
+  - **Где:** над последней колонкой сетки, в секции «3. Changes», рядом с
+    «Apply Changes & Calculate Diffs».
+  - **Отличие от Apply proposal (per-row):** Apply proposal действует на
+    одну строку; Apply all proposals действует на все eligible-строки
+    текущего батча.
+  - **Отличие от Apply Changes & Calculate Diffs:** Apply Changes сохраняет
+    draft'ы и превращает правки в corrections; Apply all proposals только
+    переносит proposals в draft'ы (без Save, без corrections).
+  - **Приоритет:** низкий — это удобство, не критичная функция.
+  - **Статус:** **не реализовано**, **не** планировать без явного запроса.
+
+- **Analyze** вместо **Analyse** — **сделано** (этот прогон). Кнопка
+  переименована, engine label добавлен (см. §4.3.4).
+- **Один шаг экспорта** вместо `Export` + `Download last export` —
+  **надёжно невозможно** в Streamlit (см. ниже).
+
+  **Диагноз (по коду):** текущий экспорт — двухшаговый:
+  1. **`Export Valid MQXLIFF`** (`remote_ui.py:382`) → вызывает
+     `export_remote_document` (`remote_workflow.py:879-954`) → вызывает
+     document-service, пишет файл на диск, сохраняет путь в
+     `ss.last_export`, вызывает `st.rerun()`.
+  2. **`Download last export`** (`remote_ui.py:390-396`) → читает из
+     `ss.last_export`, показывает `st.download_button` с файлом.
+
+  **Почему нельзя объединить в один шаг:** `st.download_button` — это
+  **widget**, который всегда рендерится (не one-shot action). Он не может быть
+  «запущен» из обработчика кнопки. Двухшаговый паттерн (export → download)
+  — это **стандартный способ** в Streamlit. Объединение потребовало бы
+  изменения архитектуры (например, хранение bytes в session state и
+  немедленный рендер download button после export), но это **не надёжно**:
+  export может упасть (network error, 5xx), и download button был бы пустым.
+  Текущий двухшаговый паттерн **безопаснее**: если export упал,
+  `ss.last_export` не установлен, и download button не показывается.
+
+  **Что можно улучшить (не критично):**
+  - Добавить подпись под download button: «Click to download the exported
+    file. This button appears only after a successful export.»
+  - Переименовать «Download last export» → «Download exported file» для
+    большей ясности.
+  - **Не** объединять в один шаг — это не надёжно.
+
+- **Ничего из этого (кроме Analyze rename) пока не реализовывать.**
 
 ### 4.6. Test models (**отдельно от G, G не закрывать**)
 

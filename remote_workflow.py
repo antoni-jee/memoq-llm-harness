@@ -22,7 +22,7 @@ from __future__ import annotations
 import os
 import streamlit as st
 
-from memoq_harness import defaults, llm, mqxliff, state
+from memoq_harness import defaults, llm, mqxliff, state, xmlcompat
 from harness_remote import RemoteError, RemoteWorkspaceView
 from ui_common import notify, upload_marker, upload_needs_load
 
@@ -231,6 +231,32 @@ def _bind_payload(doc_segments):
     return active, present_keys
 
 
+def _mqxliff_language_pair(raw: bytes, filename: str) -> tuple:
+    """Read the (source, target) language pair from a MQXLIFF's <file> metadata.
+
+    Returns the pair unambiguously named by the file, or ("", "") when it is
+    not: every <file> element must name the same non-empty (source-language,
+    target-language) pair for it to be unambiguous. A file with no pair, or
+    with more than one distinct pair, is ambiguous and yields ("", "") so the
+    caller requires an explicit selection instead of a pair being substituted
+    (in particular, no silent fallback to a language such as Russian). A parse
+    failure also yields ("", "") - the document-service upload is the real
+    validity check, and a file that did not upload never reaches a Process.
+    """
+    try:
+        doc = mqxliff.MqxliffDocument.from_bytes(raw, filename)
+    except mqxliff.MqxliffError:
+        return "", ""
+    pairs = set()
+    for elem in doc.root.iter():
+        if xmlcompat.localname(elem.tag) == "file":
+            pairs.add((elem.get("source-language") or "",
+                       elem.get("target-language") or ""))
+    if len(pairs) == 1:
+        return pairs.pop()
+    return "", ""
+
+
 def remote_open(raw: bytes, filename: str) -> None:
     """Upload a document, read its segments and bind the saved workspace.
 
@@ -281,6 +307,17 @@ def remote_open(raw: bytes, filename: str) -> None:
     # The workspace may have been restarted between opens; re-check compatibility.
     ss._remote_workspace_compat = None
     ss.remote_open_file = {"name": filename, "marker": upload_marker(filename, raw)}
+    # Reset the last-call engine labels so a new document does not show the
+    # previous document's engine as if it were this one's.
+    ss.remote_last_analysis_engine = None
+    ss.remote_last_process_engine = None
+    # Derive the request's language pair from the file's <file> metadata and
+    # hold it in session state (the sidebar shows it and lets the operator
+    # override it). A missing or ambiguous pair stays empty, so the operator
+    # must select it explicitly rather than a pair being substituted.
+    source_lang, target_lang = _mqxliff_language_pair(raw, filename)
+    ss.remote_source_lang = source_lang
+    ss.remote_target_lang = target_lang
     _bump_widgets()
     counts = view.counts()
     notify("success", "Opened **%s** - %d segment(s), %d batch(es) of %d."
@@ -442,6 +479,16 @@ def remote_text_widget_key(key: str) -> str:
 
 def remote_comment_widget_key(key: str) -> str:
     return _widget_key("comment", key)
+
+
+def remote_source_lang_widget_key() -> str:
+    """Widget key for the source-language override; re-keys on a new Open."""
+    return _widget_key("source_lang", "lang")
+
+
+def remote_target_lang_widget_key() -> str:
+    """Widget key for the target-language override; re-keys on a new Open."""
+    return _widget_key("target_lang", "lang")
 
 
 def _shown(view) -> dict:
@@ -1345,6 +1392,25 @@ def remote_check_workspace_compat(clients) -> str:
     return verdict
 
 
+def _lang_pair_block_reason() -> str:
+    """The reason a Process/Rerun is blocked by an incomplete language pair,
+    or "" when the pair is complete.
+
+    A blank source or target language means the batch would be sent without a
+    pair, so the processing service cannot know which language to translate
+    into. Block the model call and tell the operator to select the pair in
+    the sidebar. This is the guard that prevents a silently substituted
+    language (e.g. Russian for an EN->DE file).
+    """
+    ss = st.session_state
+    source = (ss.get("remote_source_lang") or "").strip()
+    target = (ss.get("remote_target_lang") or "").strip()
+    if not source or not target:
+        return ("The language pair is incomplete; select a source and a "
+                "target language in the sidebar before processing.")
+    return ""
+
+
 def process_block_reason(view, batch_index) -> str:
     """The first reason processing is blocked, or "" when it is allowed.
 
@@ -1353,7 +1419,9 @@ def process_block_reason(view, batch_index) -> str:
     first, so no batch is processed over a view whose saved state is unverified),
     an incompatible workspace (a known-stale service that predates the prefill
     contract, which would 400 the proposal write - so a paid model call is
-    blocked before it is spent), a batch with no translatable segment, and a
+    blocked before it is spent), an incomplete language pair (a blank source or
+    target would send the batch without a pair, so the service cannot know which
+    language to translate into), a batch with no translatable segment, and a
     batch whose every translatable row already has text (so there is nothing to
     send). A batch is no longer blocked by a blanket "already worked" check nor
     by unsaved drafts: a row is eligible on its own effective 'Your text' (a
@@ -1371,6 +1439,9 @@ def process_block_reason(view, batch_index) -> str:
         return ("The workspace service is incompatible with this client and "
                 "cannot store proposals (a paid model call would be wasted). "
                 "Restart the workspace service, then Reload and try again.")
+    lang_block = _lang_pair_block_reason()
+    if lang_block:
+        return lang_block
     records = view.batch_records(batch_index)
     if not any(record.translatable for record in records):
         return "This batch has no translatable segments to process."
@@ -1415,6 +1486,10 @@ def process_remote_batch() -> None:
     if ss.get("remote_process_uncertain"):
         notify("warning", "The last process did not complete cleanly; Reload to "
                "reconcile the saved state before processing again.")
+        return
+    lang_block = _lang_pair_block_reason()
+    if lang_block:
+        notify("warning", lang_block)
         return
     batch_index = min(ss.get("remote_batch", 0), view.batch_count - 1)
     records = view.batch_records(batch_index)
@@ -1485,6 +1560,10 @@ def process_remote_batch() -> None:
         notify("error", "The process response was not the expected object; no "
                "proposals were stored. Try processing this batch again.")
         return
+    # Store the response engine (if the service returned one) so the UI can
+    # show which engine actually ran this batch, distinct from the preset the
+    # operator selected.
+    ss.remote_last_process_engine = result.get("engine")
     suggestions = result.get("suggestions")
     if not isinstance(suggestions, dict):
         notify("error", "The process response did not carry a valid suggestions "
@@ -1516,12 +1595,19 @@ def process_remote_batch() -> None:
             entry["tag_report"] = tag_report
         updates[key] = entry
     if not updates:
+        # The eligible rows reached the model (a batch with no eligible rows
+        # returns earlier with "already has text"), so this is specifically the
+        # model returning no usable proposal - not an eligibility problem and not
+        # a save problem. State that the rows were sent so the operator can tell
+        # this apart from "no eligible rows".
         if missing:
-            notify("warning", "No proposals were returned for this batch; %d "
-                   "segment(s) had none. Nothing was stored." % len(missing))
+            notify("warning", "The model was called for %d segment(s) but "
+                   "returned no proposal for any of them. Nothing was stored; "
+                   "you can process the batch again." % len(missing))
         else:
-            notify("warning", "No proposals were returned for this batch. "
-                   "Nothing was stored.")
+            notify("warning", "The model was called but returned no proposal "
+                   "for this batch. Nothing was stored; you can process the "
+                   "batch again.")
         return
 
     before = view.revision
@@ -1597,10 +1683,11 @@ def rerun_block_reason(view, record) -> str:
     """The first reason a single-row Rerun is blocked, or "" when it is offered.
 
     The same guards a batch honors: a conflict on any row, an unresolved
-    uncertain outcome, or a stale workspace verdict each block the model call so
-    a generation is never spent over an out-of-date view. A row that is not
-    translatable, or that is no longer in the project, is not offered at all. The
-    verdicts are cached, so offering a button never probes the workspace.
+    uncertain outcome, a stale workspace verdict, or an incomplete language pair
+    each block the model call so a generation is never spent over an out-of-date
+    view or without a pair. A row that is not translatable, or that is no longer
+    in the project, is not offered at all. The verdicts are cached, so offering a
+    button never probes the workspace.
     """
     ss = st.session_state
     if view is None or view.is_empty:
@@ -1617,6 +1704,9 @@ def rerun_block_reason(view, record) -> str:
     if ss.get("_remote_workspace_compat") == "stale":
         return ("The workspace service is incompatible; restart it through the "
                 "launcher. Open or Reload to try again.")
+    lang_block = _lang_pair_block_reason()
+    if lang_block:
+        return lang_block
     return ""
 
 
@@ -1807,6 +1897,9 @@ def process_block_reason_for_row(view, record) -> str:
     if ss.get("_remote_workspace_compat") == "stale":
         return ("The workspace service is incompatible; restart it through the "
                 "launcher. Open or Reload to try again.")
+    lang_block = _lang_pair_block_reason()
+    if lang_block:
+        return lang_block
     return ""
 
 
@@ -2074,11 +2167,11 @@ def run_remote_analysis(batch_index=None) -> None:
         return
     if conflicted_keys(view):
         notify("error", "Resolve the conflicts in the Conflicts panel before "
-               "analysing.")
+               "analyzing.")
         return
     if ss.get("remote_process_uncertain"):
         notify("warning", "The last write did not complete cleanly; Reload to "
-               "reconcile the saved state before analysing again.")
+               "reconcile the saved state before analyzing again.")
         return
     corrections = [dict(c) for c in (view.corrections or [])]
     if not corrections:
@@ -2104,6 +2197,15 @@ def run_remote_analysis(batch_index=None) -> None:
         notify("error", "The analysis may or may not have completed (%s). "
                "Reload to reconcile." % exc.message)
         return
+    # Store the response engine (if the service returned one) so the UI can
+    # show which engine actually ran this analysis, distinct from the preset
+    # the operator selected. A response without an "engine" key leaves the
+    # last-analysis engine unset (the UI says "not reported"), so the old
+    # /readyz value is never shown as if it were this call's engine.
+    if isinstance(result, dict):
+        ss.remote_last_analysis_engine = result.get("engine")
+    else:
+        ss.remote_last_analysis_engine = None
     critique = result.get("critique") or ""
     # Persist the critique in a separate analysis slot through the workspace.
     before = view.revision
@@ -2115,7 +2217,7 @@ def run_remote_analysis(batch_index=None) -> None:
             ss.remote_process_uncertain = True
             notify("error", "The workspace was changed elsewhere since it was "
                    "read (current revision %d). The critique was not stored; "
-                   "Reload to reconcile, then analyse again."
+                   "Reload to reconcile, then analyze again."
                    % (exc.current_revision or before))
             return
         if _definitely_not_applied(exc):
@@ -2124,7 +2226,7 @@ def run_remote_analysis(batch_index=None) -> None:
             return
         ss.remote_process_uncertain = True
         notify("error", "Storing the analysis may or may not have written "
-               "(%s). Reload to see the current saved state, then analyse "
+               "(%s). Reload to see the current saved state, then analyze "
                "again." % exc.message)
         return
     # Re-read so the stored analysis shows in the panel and the revision is
@@ -2143,7 +2245,7 @@ def run_remote_analysis(batch_index=None) -> None:
                "different original; it was not rebased. Open the document again.")
         return
     _adopt_view(fresh)
-    notify("success", "Analysed %d correction(s) for batch %d."
+    notify("success", "Analyzed %d correction(s) for batch %d."
            % (len(corrections), batch_index + 1))
 
 

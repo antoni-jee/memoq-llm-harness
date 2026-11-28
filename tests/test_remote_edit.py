@@ -259,11 +259,23 @@ class _RemoteEditMixin:
         self.assertEqual(app.exception, [], "app raised: %r" % (app.exception,))
         return app
 
-    def start(self, filename="a.mqxliff", content=b"<a/>"):
+    def _set_pair(self, app, source_lang=None, target_lang=None):
+        """Write a language-pair side into its rendered input (None leaves it)."""
+        for ti in app.text_input:
+            if ti.key is None:
+                continue
+            if source_lang is not None and ti.key.startswith("remote_source_lang_"):
+                ti.set_value(source_lang)
+            elif target_lang is not None and ti.key.startswith("remote_target_lang_"):
+                ti.set_value(target_lang)
+
+    def start(self, filename="a.mqxliff", content=b"<a/>",
+              source_lang="en", target_lang="fr"):
         app = AppTest.from_file(os.path.join(ROOT, "app.py"), default_timeout=120)
         self._run(app)
         app.file_uploader[0].upload(filename, content, mime_type="application/xml")
         self._run(app)
+        self._set_pair(app, source_lang or None, target_lang or None)
         self._run(app)
         self.assertIsNotNone(app.session_state.remote_view)
         return app
@@ -272,6 +284,23 @@ class _RemoteEditMixin:
         app.file_uploader[0].upload(filename, content, mime_type="application/xml")
         self._run(app)
         self._run(app)
+
+    def open_with_batch_and_pair(self, segments, batch_size,
+                                  source_lang="en", target_lang="fr",
+                                  filename="a.mqxliff", content=b"<a/>"):
+        """Open a document at a chosen batch size with a language pair set."""
+        self.install(segments_by_original={ORIG_A: segments})
+        app = AppTest.from_file(os.path.join(ROOT, "app.py"),
+                                default_timeout=120)
+        self._run(app)  # bootstrap (seeds the default size)
+        app.session_state.remote_batch_size = batch_size
+        app.file_uploader[0].upload(filename, content,
+                                    mime_type="application/xml")
+        self._run(app)  # open (binds at the chosen size)
+        self._run(app)  # render
+        self._set_pair(app, source_lang or None, target_lang or None)
+        self._run(app)
+        return app
 
     def click(self, app, label):
         for btn in list(app.button) + list(app.sidebar.button):
@@ -2649,15 +2678,7 @@ class RemoteCorrectionsTestCase(_RemoteEditMixin, unittest.TestCase):
         # correction), then Process batch 0 and batch 1 and confirm the
         # correction reaches batch 1's assembled prompt while batch 0's own
         # prompt never carries its own feedback.
-        self.install(segments_by_original={ORIG_A: _segments_a()})
-        app = AppTest.from_file(os.path.join(ROOT, "app.py"),
-                                default_timeout=120)
-        self._run(app)  # bootstrap (seeds the default size)
-        app.session_state.remote_batch_size = 2
-        app.file_uploader[0].upload("a.mqxliff", b"<a/>",
-                                    mime_type="application/xml")
-        self._run(app)  # open (binds at the chosen size)
-        self._run(app)  # render
+        app = self.open_with_batch_and_pair(_segments_a(), 2)
         self.assertEqual(app.session_state.remote_batch_size, 2,
                          "a held size must survive the open")
         self.assertEqual(app.session_state.remote_view.batch_count, 2,
@@ -2741,15 +2762,7 @@ class RemoteCorrectionsTestCase(_RemoteEditMixin, unittest.TestCase):
         # the re-run of a batch-1 row carries that correction in the assembled
         # prompt - the reconciliation the batch Process already has (a batch
         # never feeds itself, but a later batch is guided by the earlier one).
-        self.install(segments_by_original={ORIG_A: _segments_a()})
-        app = AppTest.from_file(os.path.join(ROOT, "app.py"),
-                                default_timeout=120)
-        self._run(app)  # bootstrap (seeds the default size)
-        app.session_state.remote_batch_size = 2
-        app.file_uploader[0].upload("a.mqxliff", b"<a/>",
-                                    mime_type="application/xml")
-        self._run(app)  # open (binds at the chosen size)
-        self._run(app)  # render
+        app = self.open_with_batch_and_pair(_segments_a(), 2)
         self.assertEqual(app.session_state.remote_batch_size, 2,
                          "a held size must survive the open")
         self.assertEqual(app.session_state.remote_view.batch_count, 2,
@@ -2814,15 +2827,7 @@ class RemoteCorrectionsTestCase(_RemoteEditMixin, unittest.TestCase):
         # stage templates carry no {{BATCH_NUMBER}}/{{BATCH_COUNT}} tokens, so
         # the framing is asserted through a template override that renders them.
         # The re-run stays a single-segment operation="rerun".
-        self.install(segments_by_original={ORIG_A: _segments_a()})
-        app = AppTest.from_file(os.path.join(ROOT, "app.py"),
-                                default_timeout=120)
-        self._run(app)  # bootstrap (seeds the default size)
-        app.session_state.remote_batch_size = 2
-        app.file_uploader[0].upload("a.mqxliff", b"<a/>",
-                                    mime_type="application/xml")
-        self._run(app)  # open (binds at the chosen size)
-        self._run(app)  # render
+        app = self.open_with_batch_and_pair(_segments_a(), 2)
         self.assertEqual(app.session_state.remote_batch_size, 2,
                          "a held size must survive the open")
         self.assertEqual(app.session_state.remote_view.batch_count, 2,
@@ -2865,7 +2870,7 @@ class RemoteCorrectionsTestCase(_RemoteEditMixin, unittest.TestCase):
                 "'1 of 1' framing")
 
     def test_analyze_button_persists_critique_without_overwriting_translation(self):
-        # The PLAN's "Analyze as a separate action": the "Analyse my
+        # The PLAN's "Analyze as a separate action": the "Analyze my
         # corrections" button (distinct from "Apply Changes & Calculate
         # Diffs" and "Copy proposal") reads the *stored* corrections a prior
         # apply made, asks the processing service for a critique, and persists
@@ -2909,7 +2914,7 @@ class RemoteCorrectionsTestCase(_RemoteEditMixin, unittest.TestCase):
             self.fake.processing = self._real_processing_client()
             # The analysis reads the stored corrections (a prior apply), not
             # held drafts, so no new edit is needed.
-            self.click(app, "Analyse my corrections")
+            self.click(app, "Analyze my corrections")
 
         stored = self.repo.rows[DOC_A].snapshot
         # The critique lives in the separate analysis slot, keyed by batch.
