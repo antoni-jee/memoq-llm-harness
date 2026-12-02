@@ -1,0 +1,38 @@
+# Git, CI and local agent tooling
+.git
+.github
+.agent
+.agents
+.claude
+.qwen
+CLAUDE.md
+QWEN.md
+history*.txt
+
+# Local Python and editor artifacts
+.venv
+venv
+**/__pycache__
+**/*.py[cod]
+.pytest_cache
+.mypy_cache
+.ruff_cache
+**/.DS_Store
+
+# Local secrets and runtime data
+**/.env
+**/.env.*
+**/*.env
+**/.streamlit/secrets.toml
+**/exports
+**/state.json
+**/state.json.*
+**/*.mqxliff
+**/*.log
+
+# Not needed by the four runtime images
+tests
+docs
+*.rtf
+scripts
+tools
