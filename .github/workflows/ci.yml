@@ -1,0 +1,72 @@
+name: Harness CI
+
+on:
+  push:
+    branches:
+      - feat/dockerhub-ci
+
+permissions:
+  contents: read
+
+jobs:
+  offline-tests:
+    name: Offline tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+
+      - name: Install application and service test dependencies
+        run: |
+          python -m pip install \
+            -r requirements.txt \
+            -r services/document_service/requirements-test.txt \
+            -r services/processing_service/requirements-test.txt \
+            -r services/workspace_service/requirements-test.txt
+
+      - name: Run Local, Remote, and service tests
+        run: |
+          python -m unittest -v \
+            tests.test_core \
+            tests.test_app \
+            tests.test_remote_app \
+            tests.test_remote_client \
+            tests.test_remote_edit \
+            tests.test_remote_view \
+            tests.test_document_service \
+            tests.test_processing_service \
+            tests.test_workspace_service
+
+  build-images:
+    name: Build ${{ matrix.component }} (linux/arm64)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        component: [ui, document, workspace, processing]
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Build and verify image platform
+        env:
+          COMPONENT: ${{ matrix.component }}
+        run: |
+          image="harness-${COMPONENT}:ci"
+          docker build --progress=plain --platform linux/arm64 \
+            -f "Dockerfile.${COMPONENT}" -t "$image" .
+          platform="$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")"
+          printf 'Image platform: %s\n' "$platform"
+          test "$platform" = linux/arm64
