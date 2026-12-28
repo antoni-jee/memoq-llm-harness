@@ -1,0 +1,17 @@
+{# Этот шаблон Jinja2 используется для генерации конфигурационного файла kubeadm для присоединения рабочих узлов к кластеру Kubernetes. Он извлекает необходимые параметры из команды join, выполненной на управляющем узле, и подставляет их в соответствующие поля конфигурации. #}
+{# This Jinja2 template is used to generate the kubeadm configuration file for joining worker nodes to the Kubernetes cluster. It extracts the necessary parameters from the join command executed on the control plane node and substitutes them into the appropriate configuration fields. #}
+
+apiVersion: kubeadm.k8s.io/v1beta4
+kind: JoinConfiguration
+discovery:
+  bootstrapToken:
+    apiServerEndpoint: "{{ join_command.stdout.split()[2] }}"
+    token: "{{ join_command.stdout.split('--token ')[1].split()[0] }}"
+    caCertHashes:
+      - "{{ join_command.stdout.split('--discovery-token-ca-cert-hash ')[1].split()[0] }}"
+nodeRegistration:
+  name: "{{ inventory_hostname }}"
+  criSocket: "{{ k8s_cri_socket }}"
+  kubeletExtraArgs:
+    - name: node-ip
+      value: "{{ k8s_node_ip }}"

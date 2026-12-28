@@ -2,6 +2,12 @@ __pycache__/
 *.py[cod]
 .venv/
 venv/
+.DS_Store
+.vagrant/
+.claude/
+CLAUDE.md
+.qwen/
+QWEN.md
 
 # Project runtime artefacts
 state.json
@@ -9,3 +15,8 @@ state.json.tmp
 state.json.corrupt
 exports/
 *.log
+
+# Local environment files with real settings (examples stay tracked)
+.env
+*.env
+!*.env.example

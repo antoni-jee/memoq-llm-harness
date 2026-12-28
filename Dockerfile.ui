@@ -1,0 +1,17 @@
+FROM python:3.14-slim
+
+WORKDIR /app
+
+COPY requirements.txt ./
+RUN python -m pip install --no-cache-dir -r requirements.txt
+
+COPY app.py ui_common.py remote_ui.py remote_workflow.py ./
+COPY memoq_harness/ ./memoq_harness/
+COPY harness_remote/ ./harness_remote/
+COPY config/termbase.csv ./config/termbase.csv
+
+EXPOSE 8501
+
+CMD ["python", "-m", "streamlit", "run", "app.py", \
+     "--server.address=0.0.0.0", "--server.port=8501", "--server.headless=true"]
+

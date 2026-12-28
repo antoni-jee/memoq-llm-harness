@@ -1,0 +1,234 @@
+---
+# Этот плейбук выполняет инициализацию кластера Kubernetes с помощью kubeadm. Он предназначен для запуска на хосте управления (control plane) и присоединения рабочих узлов (workers) к кластеру.
+# This playbook initializes a Kubernetes cluster using kubeadm. It is intended to run on the control plane host and join worker nodes to the cluster.
+
+- name: Bootstrap the kubeadm control plane
+  hosts: control_plane
+  become: true
+  vars:
+    admin_kubeconfig: /etc/kubernetes/admin.conf
+    calico_manifests_url: >-
+      https://raw.githubusercontent.com/projectcalico/calico/{{ calico_version }}/manifests
+
+  tasks:
+    - name: Require exactly one control-plane host
+      ansible.builtin.assert:
+        that:
+          - groups['control_plane'] | length == 1
+
+    - name: Render kubeadm init configuration
+      ansible.builtin.template:
+        src: kubeadm-init.yaml.j2
+        dest: /etc/kubernetes/kubeadm-init.yaml
+        owner: root
+        group: root
+        mode: "0600"
+
+    - name: Initialize the control plane once
+      ansible.builtin.command:
+        argv:
+          - kubeadm
+          - init
+          - --config
+          - /etc/kubernetes/kubeadm-init.yaml
+        creates: "{{ admin_kubeconfig }}"
+      no_log: true
+
+    - name: Wait for the Kubernetes API
+      ansible.builtin.command:
+        argv:
+          - kubectl
+          - "--kubeconfig={{ admin_kubeconfig }}"
+          - get
+          - --raw=/readyz
+      register: api_ready
+      changed_when: false
+      until: api_ready.rc == 0
+      retries: 30
+      delay: 5
+
+    - name: Create the vagrant kubeconfig directory
+      ansible.builtin.file:
+        path: "{{ k8s_admin_home }}/.kube"
+        state: directory
+        owner: "{{ k8s_admin_user }}"
+        mode: "0700"
+
+    - name: Copy admin kubeconfig for vagrant
+      ansible.builtin.copy:
+        src: "{{ admin_kubeconfig }}"
+        dest: "{{ k8s_admin_home }}/.kube/config"
+        remote_src: true
+        owner: "{{ k8s_admin_user }}"
+        mode: "0600"
+      no_log: true
+
+# Настройка сети Calico для кластера Kubernetes
+# Setting up Calico networking for the Kubernetes cluster
+
+    - name: Read the installed Calico manifests version
+      ansible.builtin.command:
+        argv:
+          - kubectl
+          - "--kubeconfig={{ admin_kubeconfig }}"
+          - get
+          - namespace
+          - tigera-operator
+          - -o
+          - 'jsonpath={.metadata.annotations.harness-calico-manifests-version}'
+      register: calico_installed
+      changed_when: false
+      failed_when: false
+
+    - name: Apply versioned Calico CRDs and Tigera Operator
+      ansible.builtin.command:
+        argv:
+          - kubectl
+          - "--kubeconfig={{ admin_kubeconfig }}"
+          - apply
+          - --server-side
+          - --force-conflicts
+          - -f
+          - "{{ calico_manifests_url }}/{{ item }}"
+      loop:
+        - v3_projectcalico_org.yaml
+        - tigera-operator.yaml
+      when: calico_installed.stdout != calico_version
+
+    - name: Record the applied Calico manifests version
+      ansible.builtin.command:
+        argv:
+          - kubectl
+          - "--kubeconfig={{ admin_kubeconfig }}"
+          - annotate
+          - namespace
+          - tigera-operator
+          - "harness-calico-manifests-version={{ calico_version }}"
+          - --overwrite
+      when: calico_installed.stdout != calico_version
+
+    - name: Wait for the Installation CRD
+      ansible.builtin.command:
+        argv:
+          - kubectl
+          - "--kubeconfig={{ admin_kubeconfig }}"
+          - wait
+          - --for=condition=Established
+          - crd/installations.operator.tigera.io
+          - --timeout=120s
+      changed_when: false
+
+    - name: Render Calico Installation
+      ansible.builtin.template:
+        src: calico-installation.yaml.j2
+        dest: /etc/kubernetes/calico-installation.yaml
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Apply Calico Installation
+      ansible.builtin.command:
+        argv:
+          - kubectl
+          - "--kubeconfig={{ admin_kubeconfig }}"
+          - apply
+          - -f
+          - /etc/kubernetes/calico-installation.yaml
+      register: calico_installation_apply
+      changed_when: "'created' in calico_installation_apply.stdout"
+
+    - name: Wait for the control-plane node
+      ansible.builtin.command:
+        argv:
+          - kubectl
+          - "--kubeconfig={{ admin_kubeconfig }}"
+          - wait
+          - --for=condition=Ready
+          - "node/{{ inventory_hostname }}"
+          - --timeout=300s
+      changed_when: false
+
+# Присоединение рабочих узлов kubeadm
+# Join kubeadm workers
+
+- name: Join kubeadm workers
+  hosts: workers
+  become: true
+  serial: 1
+  any_errors_fatal: true
+  vars:
+    control_plane_host: "{{ groups['control_plane'] | first }}"
+    join_config: /run/kubeadm-join.yaml
+
+  tasks:
+    - name: Check whether kubelet already has cluster credentials
+      ansible.builtin.stat:
+        path: /etc/kubernetes/kubelet.conf
+      register: kubelet_config
+
+    - name: Bootstrap a new worker
+      when: not kubelet_config.stat.exists
+      block:
+        - name: Create a short-lived bootstrap token on the control plane
+          ansible.builtin.command:
+            argv:
+              - kubeadm
+              - token
+              - create
+              - --ttl
+              - 30m
+              - --print-join-command
+          delegate_to: "{{ control_plane_host }}"
+          register: join_command
+          no_log: true
+
+        - name: Render temporary worker join configuration
+          ansible.builtin.template:
+            src: kubeadm-join.yaml.j2
+            dest: "{{ join_config }}"
+            owner: root
+            group: root
+            mode: "0600"
+          no_log: true
+
+        - name: Join the worker
+          ansible.builtin.command:
+            argv:
+              - kubeadm
+              - join
+              - --config
+              - "{{ join_config }}"
+          no_log: true
+
+      always:
+        - name: Remove temporary join configuration
+          ansible.builtin.file:
+            path: "{{ join_config }}"
+            state: absent
+
+    - name: Wait for the worker to become Ready
+      ansible.builtin.command:
+        argv:
+          - kubectl
+          - --kubeconfig=/etc/kubernetes/admin.conf
+          - wait
+          - --for=condition=Ready
+          - "node/{{ inventory_hostname }}"
+          - --timeout=300s
+      delegate_to: "{{ control_plane_host }}"
+      changed_when: false
+
+    - name: Verify the worker InternalIP
+      ansible.builtin.command:
+        argv:
+          - kubectl
+          - --kubeconfig=/etc/kubernetes/admin.conf
+          - get
+          - "node/{{ inventory_hostname }}"
+          - '-o=jsonpath={.status.addresses[?(@.type=="InternalIP")].address}'
+      delegate_to: "{{ control_plane_host }}"
+      register: worker_internal_ip
+      changed_when: false
+      failed_when: >-
+        worker_internal_ip.rc != 0 or
+        k8s_node_ip not in worker_internal_ip.stdout.split()

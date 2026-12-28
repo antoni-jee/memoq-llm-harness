@@ -1,0 +1,153 @@
+---
+- name: Read active swap devices and files
+  ansible.builtin.command:
+    argv: [swapon, --show, --noheadings]
+  register: kubernetes_active_swap
+  changed_when: false
+  check_mode: false
+
+- name: Disable swap for the current boot
+  ansible.builtin.command:
+    argv: [swapoff, --all]
+  when: (kubernetes_active_swap.stdout | trim | length) > 0
+
+- name: Disable swap entries in fstab
+  ansible.builtin.replace:
+    path: /etc/fstab
+    regexp: '^([ \t]*[^#\s]+[ \t]+\S+[ \t]+swap(?:[ \t]+[^\n]*)?)$'
+    replace: '# \1'
+    backup: true
+
+# Добавляем конфигурацию для включения IPv4 forwarding, чтобы Kubernetes networking работал корректно
+
+- name: Persist IPv4 forwarding for Kubernetes networking
+  ansible.builtin.copy:
+    dest: /etc/sysctl.d/99-kubernetes.conf
+    content: |
+      net.ipv4.ip_forward = 1
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Read current IPv4 forwarding state
+  ansible.builtin.command:
+    argv: [sysctl, -n, net.ipv4.ip_forward]
+  register: kubernetes_ipv4_forwarding
+  changed_when: false
+  check_mode: false
+
+- name: Enable IPv4 forwarding for the current boot
+  ansible.builtin.command:
+    argv: [sysctl, -w, net.ipv4.ip_forward=1]
+  when: (kubernetes_ipv4_forwarding.stdout | trim) != '1'
+
+# Устанавливаем containerd из репозитория Ubuntu, так как он является рекомендуемым контейнерным рантаймом для Kubernetes
+
+- name: Refresh APT cache
+  ansible.builtin.apt:
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Install containerd from Ubuntu
+  ansible.builtin.apt:
+    name: containerd=2.2.1-0ubuntu1~22.04.2
+    state: present
+
+- name: Ensure containerd configuration directory exists
+  ansible.builtin.file:
+    path: /etc/containerd
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Configure containerd for Kubernetes
+  ansible.builtin.copy:
+    dest: /etc/containerd/config.toml
+    owner: root
+    group: root
+    mode: '0644'
+    backup: true
+    content: |
+      version = 3
+
+      [plugins."io.containerd.cri.v1.runtime".containerd.runtimes.runc.options]
+        SystemdCgroup = true
+  notify: Restart containerd
+
+- name: Enable and start containerd
+  ansible.builtin.systemd_service:
+    name: containerd
+    enabled: true
+    state: started
+
+# Устанавливаем crictl, чтобы взаимодействовать с контейнерным рантаймом containerd
+
+- name: Download crictl for Linux ARM64
+  ansible.builtin.get_url:
+    url: https://github.com/kubernetes-sigs/cri-tools/releases/download/v1.36.0/crictl-v1.36.0-linux-arm64.tar.gz
+    dest: /var/cache/crictl-v1.36.0-linux-arm64.tar.gz
+    checksum: "sha256:68328594ccf780a80ae2b092d9f6ce484eec7cf540c275242e8fd954bfd95332"
+    mode: '0644'
+
+- name: Install crictl
+  ansible.builtin.unarchive:
+    src: /var/cache/crictl-v1.36.0-linux-arm64.tar.gz
+    dest: /usr/local/bin
+    remote_src: true
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Point crictl at containerd
+  ansible.builtin.copy:
+    dest: /etc/crictl.yaml
+    owner: root
+    group: root
+    mode: '0644'
+    content: |
+      runtime-endpoint: unix:///run/containerd/containerd.sock
+      image-endpoint: unix:///run/containerd/containerd.sock
+
+# Настраиваем репозиторий Kubernetes для установки kubeadm, kubelet и kubectl
+
+- name: Ensure APT keyring directory exists
+  ansible.builtin.file:
+    path: /etc/apt/keyrings
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Download Kubernetes repository signing key
+  ansible.builtin.get_url:
+    url: https://pkgs.k8s.io/core:/stable:/v1.36/deb/Release.key
+    dest: /etc/apt/keyrings/kubernetes.asc
+    owner: root
+    group: root
+    mode: '0644'
+    force: false
+
+- name: Configure Kubernetes v1.36 APT repository
+  ansible.builtin.copy:
+    dest: /etc/apt/sources.list.d/kubernetes.list
+    owner: root
+    group: root
+    mode: '0644'
+    content: |
+      deb [signed-by=/etc/apt/keyrings/kubernetes.asc] https://pkgs.k8s.io/core:/stable:/v1.36/deb/ /
+
+- name: Refresh APT package index
+  ansible.builtin.apt:
+    update_cache: true
+  changed_when: false
+
+# Устанавливаем kubeadm, kubelet и kubectl версии 1.36.8-1.1
+
+- name: Install Kubernetes packages at the selected version
+  ansible.builtin.apt:
+    name:
+      - kubeadm=1.36.8-1.1
+      - kubelet=1.36.8-1.1
+      - kubectl=1.36.8-1.1
+    state: present

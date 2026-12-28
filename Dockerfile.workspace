@@ -1,0 +1,21 @@
+FROM python:3.14-slim
+
+WORKDIR /app
+
+ENV PYTHONUNBUFFERED=1 \
+    WORKSPACE_SERVICE_HOST=0.0.0.0 \
+    WORKSPACE_SERVICE_PORT=8102
+
+COPY services/workspace_service/requirements.txt ./requirements-workspace.txt
+RUN python -m pip install --no-cache-dir -r requirements-workspace.txt
+
+COPY services/__init__.py ./services/__init__.py
+COPY services/common/ ./services/common/
+COPY services/workspace_service/ ./services/workspace_service/
+COPY memoq_harness/ ./memoq_harness/
+
+RUN useradd --system --uid 10001 --no-create-home app
+USER 10001
+EXPOSE 8102
+
+CMD ["python", "-m", "services.workspace_service"]

@@ -1,0 +1,170 @@
+---
+# Этот плейбук проверяет, что кластер, хранилище и RBAC работают.
+# This playbook verifies that the cluster is functional and that storage and RBAC are working.
+- name: Verify cluster basics, storage and RBAC
+  hosts: control_plane
+  become: true
+  environment:
+    KUBECONFIG: /etc/kubernetes/admin.conf
+  vars:
+    test_ns: harness-selftest
+    test_sa: "system:serviceaccount:{{ test_ns }}:reader"
+    selftest_manifest: |
+      apiVersion: v1
+      kind: Namespace
+      metadata:
+        name: {{ test_ns }}
+      ---
+      apiVersion: v1
+      kind: ServiceAccount
+      metadata:
+        name: reader
+        namespace: {{ test_ns }}
+      ---
+      apiVersion: rbac.authorization.k8s.io/v1
+      kind: Role
+      metadata:
+        name: pod-reader
+        namespace: {{ test_ns }}
+      rules:
+        - apiGroups: [""]
+          resources: ["pods"]
+          verbs: ["get", "list", "watch"]
+      ---
+      apiVersion: rbac.authorization.k8s.io/v1
+      kind: RoleBinding
+      metadata:
+        name: reader-binding
+        namespace: {{ test_ns }}
+      subjects:
+        - kind: ServiceAccount
+          name: reader
+          namespace: {{ test_ns }}
+      roleRef:
+        kind: Role
+        name: pod-reader
+        apiGroup: rbac.authorization.k8s.io
+      ---
+      apiVersion: v1
+      kind: PersistentVolumeClaim
+      metadata:
+        name: probe-pvc
+        namespace: {{ test_ns }}
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        storageClassName: local-path
+        resources:
+          requests:
+            storage: 100Mi
+      ---
+      apiVersion: v1
+      kind: Pod
+      metadata:
+        name: pvc-writer
+        namespace: {{ test_ns }}
+      spec:
+        restartPolicy: Never
+        containers:
+          - name: writer
+            image: busybox:1.36
+            command: ["sh", "-c", "echo harness-storage-ok > /data/probe.txt && cat /data/probe.txt"]
+            volumeMounts:
+              - name: data
+                mountPath: /data
+        volumes:
+          - name: data
+            persistentVolumeClaim:
+              claimName: probe-pvc
+
+  tasks:
+    - name: Check the kubectl context of the vagrant user
+      ansible.builtin.command:
+        argv: [kubectl, config, current-context]
+      environment:
+        KUBECONFIG: "{{ k8s_admin_home }}/.kube/config"
+      register: ctx
+      changed_when: false
+      failed_when: ctx.stdout != 'kubernetes-admin@kubernetes'
+
+    - name: Read control-plane taints
+      ansible.builtin.command:
+        argv:
+          - kubectl
+          - get
+          - "node/{{ groups['control_plane'] | first }}"
+          - -o
+          - jsonpath={.spec.taints[*].key}
+      register: cp_taints
+      changed_when: false
+      failed_when: "'node-role.kubernetes.io/control-plane' not in cp_taints.stdout"
+
+    - name: Read worker taints
+      ansible.builtin.command:
+        argv:
+          - kubectl
+          - get
+          - "node/{{ item }}"
+          - -o
+          - jsonpath={.spec.taints[*].key}
+      loop: "{{ groups['workers'] }}"
+      register: worker_taints
+      changed_when: false
+      failed_when: "'node-role.kubernetes.io/control-plane' in worker_taints.stdout"
+
+    - name: Run the storage and RBAC self-test
+      block:
+        - name: Remove a leftover test namespace
+          ansible.builtin.command:
+            argv: [kubectl, delete, namespace, "{{ test_ns }}", --ignore-not-found, --timeout=120s]
+          changed_when: false
+
+        - name: Create test resources
+          ansible.builtin.command:
+            argv: [kubectl, apply, -f, "-"]
+            stdin: "{{ selftest_manifest }}"
+          changed_when: false
+
+        - name: Wait for the writer Pod to finish
+          ansible.builtin.command:
+            argv:
+              - kubectl
+              - -n
+              - "{{ test_ns }}"
+              - wait
+              - '--for=jsonpath={.status.phase}=Succeeded'
+              - pod/pvc-writer
+              - --timeout=240s
+          changed_when: false
+
+        - name: Read the PVC phase
+          ansible.builtin.command:
+            argv: [kubectl, -n, "{{ test_ns }}", get, pvc/probe-pvc, -o, "jsonpath={.status.phase}"]
+          register: pvc_phase
+          changed_when: false
+          failed_when: pvc_phase.stdout != 'Bound'
+
+        - name: Read what the Pod wrote to the volume
+          ansible.builtin.command:
+            argv: [kubectl, -n, "{{ test_ns }}", logs, pod/pvc-writer]
+          register: pod_log
+          changed_when: false
+          failed_when: "'harness-storage-ok' not in pod_log.stdout"
+
+        - name: ServiceAccount can read Pods
+          ansible.builtin.command:
+            argv: [kubectl, auth, can-i, get, pods, "--as={{ test_sa }}", -n, "{{ test_ns }}"]
+          register: can_get
+          changed_when: false
+          failed_when: can_get.stdout != 'yes'
+
+        - name: ServiceAccount cannot delete Pods
+          ansible.builtin.command:
+            argv: [kubectl, auth, can-i, delete, pods, "--as={{ test_sa }}", -n, "{{ test_ns }}"]
+          register: can_delete
+          changed_when: false
+          failed_when: can_delete.stdout != 'no'
+      always:
+        - name: Remove the test namespace
+          ansible.builtin.command:
+            argv: [kubectl, delete, namespace, "{{ test_ns }}", --ignore-not-found, --timeout=120s]
+          changed_when: false

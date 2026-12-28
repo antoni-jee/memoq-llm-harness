@@ -1,0 +1,25 @@
+FROM python:3.14-slim
+
+WORKDIR /app
+
+ENV PYTHONUNBUFFERED=1 \
+    DOCUMENT_SERVICE_HOST=0.0.0.0 \
+    DOCUMENT_SERVICE_PORT=8101 \
+    DOCUMENT_STORAGE_DIR=/data/documents
+
+COPY services/document_service/requirements.txt ./requirements-document.txt
+RUN python -m pip install --no-cache-dir -r requirements-document.txt
+
+COPY services/__init__.py ./services/__init__.py
+COPY services/common/ ./services/common/
+COPY services/document_service/ ./services/document_service/
+COPY memoq_harness/ ./memoq_harness/
+
+RUN useradd --system --uid 10001 --no-create-home app \
+    && mkdir -p /data/documents \
+    && chown -R app:app /data
+
+USER 10001
+EXPOSE 8101
+
+CMD ["python", "-m", "services.document_service"]

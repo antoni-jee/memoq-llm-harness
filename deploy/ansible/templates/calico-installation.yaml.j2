@@ -1,0 +1,17 @@
+{# Это шаблон Jinja2 для генерации манифеста установки Calico для Kubernetes. Он определяет конфигурацию сети Calico, включая настройки BGP, автодетекцию адресов узлов и настройки пулов IP. #}
+{# This is a Jinja2 template for generating a Calico installation manifest for Kubernetes. It defines the Calico network configuration, including BGP settings, node address autodetection, and IP pool settings. #}
+
+apiVersion: operator.tigera.io/v1
+kind: Installation
+metadata:
+  name: default
+spec:
+  calicoNetwork:
+    bgp: Disabled
+    nodeAddressAutodetectionV4:
+      interface: "{{ calico_node_interface_regex }}"
+    ipPools:
+      - cidr: "{{ k8s_pod_cidr }}"
+        encapsulation: VXLAN
+        natOutgoing: Enabled
+        nodeSelector: "all()"

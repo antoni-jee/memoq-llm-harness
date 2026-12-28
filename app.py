@@ -35,8 +35,19 @@ from memoq_harness import (
     state as state_mod,
     xmlcompat,
 )
+from harness_remote import ConfigError, load_config
 
-APP_TITLE = "memoQ LLM Harness"
+from ui_common import (
+    APP_TITLE,
+    flush_notice,
+    notify,
+    upload_marker,
+    upload_needs_load,
+    _display,
+)
+from remote_workflow import _bootstrap_remote
+from remote_ui import render_remote_grid, render_remote_sidebar
+
 WORKDIR = os.path.dirname(os.path.abspath(__file__))
 EXPORT_DIR = os.path.join(WORKDIR, "exports")
 CONFIG_DIR = os.path.join(WORKDIR, "config")
@@ -58,6 +69,23 @@ def bootstrap() -> None:
     """Create the session objects exactly once per browser session."""
     ss = st.session_state
     if ss.get("_ready"):
+        return
+
+    # Mode seam: decide remote-vs-local before touching any local project state.
+    # A remote session never constructs a ProjectState, and a bad remote config
+    # never falls back to local - it is a hard stop.
+    try:
+        config = load_config()
+    except ConfigError as exc:
+        ss._config_error = True
+        ss._config_error_text = str(exc)
+        ss._ready = True
+        return
+    ss.remote_config = config
+    ss.remote_mode = config.is_remote
+
+    if config.is_remote:
+        _bootstrap_remote()
         return
 
     ss.project = state_mod.ProjectState.load(STATE_PATH)
@@ -84,6 +112,9 @@ def bootstrap() -> None:
     ss.document = None
     ss.doc_bytes = None
     ss.doc_name = ""
+    ss.doc_path = ""
+    ss.upload_marker = None
+    ss.confirm_reset = False
     ss.seg_filter = mqxliff.SegmentFilter()
     ss.source_lang = ""
     ss.target_lang = ""
@@ -108,52 +139,66 @@ def document() -> Optional[mqxliff.MqxliffDocument]:
     return st.session_state.document
 
 
-def notify(kind: str, message: str) -> None:
-    """Queue a message that survives the ``st.rerun`` following an action."""
-    st.session_state.notice = (kind, message)
-
-
-def flush_notice() -> None:
-    notice = st.session_state.pop("notice", None)
-    if not notice:
-        return
-    kind, message = notice
-    {"success": st.success, "warning": st.warning, "error": st.error}.get(kind, st.info)(message)
-
-
 # ------------------------------------------------------------ document I/O
 
 
-def load_document(raw: bytes, filename: str) -> None:
-    """Parse an uploaded file and bind it to the project state."""
-    doc = mqxliff.MqxliffDocument.from_bytes(raw, filename)
-    doc.parse_segments(st.session_state.seg_filter, tag_source=project().tag_source)
-
-    proj = project()
-    if proj.source_file and proj.source_file != filename:
-        # Different document: start clean rather than mixing two files' history.
-        proj = state_mod.ProjectState(STATE_PATH)
-        proj.termbase = project().termbase
-        proj.hard_rules_text = project().hard_rules_text
-        proj.vibe = project().vibe
-        proj.batch_size = project().batch_size
-        proj.prompt_templates = dict(project().prompt_templates)
-        proj.prompt_stage = project().prompt_stage
-        proj.tag_source = project().tag_source
-        st.session_state.project = proj
-
-    proj.bind_segments(doc.translatable_segments(), filename)
-    proj.save()
-
-    # Drop grid widget state from the previous document/filter, or rows would
-    # inherit text belonging to whatever segment last held the same key.
-    for key in [k for k in st.session_state if k.startswith(("txt_", "note_"))]:
+def _clear_grid_widgets() -> None:
+    """Drop grid widget state so rows cannot inherit another document's text."""
+    for key in [k for k in st.session_state
+                if k.startswith(("txt_", "note_", "txtrev_"))]:
         del st.session_state[key]
 
+
+def _retained_work_label(proj: state_mod.ProjectState) -> str:
+    """Name of active work that a switch would leave retained but detached."""
+    if proj.document_id == state_mod.LEGACY_DOCUMENT_ID:
+        return proj.source_file or "an earlier session"
+    if proj.document_id is None and (proj.segments or proj.corrections
+                                     or proj.analysis or proj.global_directive):
+        return proj.source_file or "an earlier session"
+    return ""
+
+
+def load_document(raw: bytes, filename: str, source_path: str = "") -> None:
+    """Parse a file and make it the active document of the project state.
+
+    The document's identity is its source fingerprint, so the same document
+    under another name or path reopens its own saved work, and a different
+    document never inherits it. ``source_path`` is the disk path, or "" for a
+    browser upload. Parsing and fingerprinting happen before any state change,
+    so a bad file neither switches nor saves anything.
+    """
+    doc = mqxliff.MqxliffDocument.from_bytes(raw, filename)
+    doc.parse_segments(st.session_state.seg_filter, tag_source=project().tag_source)
+    document_id = doc.source_fingerprint()
+
+    proj = project()
+    retained = ""
+    if proj.document_id != document_id:
+        retained = _retained_work_label(proj)
+    proj.switch_document(document_id, filename, source_path)
+    # Pass the full-document key set separately from the filtered selection, so
+    # a row hidden by the filter keeps its saved work instead of being pruned.
+    # bind_segments() also sets source_file/source_path, so pass the same path.
+    proj.bind_segments(
+        doc.translatable_segments(),
+        filename,
+        source_path,
+        present_keys={s.key for s in doc.segments},
+    )
+    save_error = ""
+    try:
+        proj.save()
+    except OSError as exc:  # includes StateBackupError: nothing was written
+        save_error = str(exc)
+
+    _clear_grid_widgets()
     st.session_state.document = doc
     st.session_state.doc_bytes = raw
     st.session_state.doc_name = filename
+    st.session_state.doc_path = source_path
     st.session_state.page = 0
+    st.session_state.confirm_reset = False
 
     header = _find_file_header(doc)
     if header is not None:
@@ -161,8 +206,7 @@ def load_document(raw: bytes, filename: str) -> None:
         st.session_state.target_lang = header.get("target-language", "") or ""
 
     stats = doc.stats()
-    notify(
-        "success",
+    message = (
         "Loaded **%s** - %d segments, %d to work on "
         "(%d confirmed, %d locked, %d empty skipped). %d batches of %d."
         % (
@@ -174,8 +218,20 @@ def load_document(raw: bytes, filename: str) -> None:
             stats["empty_source"],
             proj.batch_count,
             proj.batch_size,
-        ),
+        )
     )
+    kind = "success"
+    if retained:
+        kind = "warning"
+        message += (
+            "\n\nEarlier work for **%s** (not tied to a specific document) is "
+            "retained in state.json but was NOT attached to this document. "
+            "Reopening it needs a recovery flow that is not available yet."
+            % retained)
+    if save_error:
+        kind = "error"
+        message += "\n\nThe project state was NOT saved: %s" % save_error
+    notify(kind, message)
 
 
 def _find_file_header(doc: mqxliff.MqxliffDocument):
@@ -185,9 +241,62 @@ def _find_file_header(doc: mqxliff.MqxliffDocument):
     return None
 
 
+def reset_active_document() -> None:
+    """Clear the active document's saved work and unload it from the editor.
+
+    Other documents, retained earlier work and global settings are kept. The
+    document is unloaded (not rebound) so the next rerun cannot reload it; the
+    upload marker is left as is, so a file still sitting in the uploader is not
+    reloaded either. Reopening is a deliberate Load or re-upload.
+    """
+    proj = project()
+    name = st.session_state.doc_name or proj.source_file
+    st.session_state.confirm_reset = False
+    try:
+        proj.reset_active_document_and_save()
+    except OSError as exc:
+        # Nothing was cleared: the state restored itself, the editor stays.
+        notify("error", "Reset FAILED; nothing was cleared: %s" % exc)
+        return
+    notify("success", "Cleared the saved work for **%s**. Other documents "
+                      "and global settings are unchanged." % name)
+    _clear_grid_widgets()
+    st.session_state.document = None
+    st.session_state.doc_bytes = None
+    st.session_state.doc_name = ""
+    st.session_state.doc_path = ""
+    st.session_state.page = 0
+    st.session_state.confirm_reset = False
+
+
+def render_reset_controls(proj: state_mod.ProjectState) -> None:
+    """Two-step reset of the active document only."""
+    if document() is None:
+        st.session_state.confirm_reset = False
+    if not st.session_state.get("confirm_reset"):
+        if st.button("Reset active document", width='stretch',
+                     disabled=document() is None,
+                     help="Clear the saved work of the open document only. "
+                          "Asks for confirmation."):
+            st.session_state.confirm_reset = True
+            st.rerun()
+        return
+    st.warning("Clear all saved work (translations, comments, corrections, "
+               "analysis) for **%s**? Other documents and global settings are "
+               "kept." % (st.session_state.doc_name or proj.source_file))
+    confirm_col, cancel_col = st.columns(2)
+    if confirm_col.button("Confirm reset", width='stretch', type="primary"):
+        reset_active_document()
+        st.rerun()
+    if cancel_col.button("Cancel", width='stretch'):
+        st.session_state.confirm_reset = False
+        st.rerun()
+
+
 def reapply_filter() -> None:
     if st.session_state.doc_bytes:
-        load_document(st.session_state.doc_bytes, st.session_state.doc_name)
+        load_document(st.session_state.doc_bytes, st.session_state.doc_name,
+                      st.session_state.get("doc_path", ""))
 
 
 def segments_by_key() -> Dict[str, mqxliff.Segment]:
@@ -200,12 +309,29 @@ def segments_by_key() -> Dict[str, mqxliff.Segment]:
 # ------------------------------------------------------------- grid actions
 
 
+def text_key_for(record_key: str) -> str:
+    """Widget key for a row's editing box, carrying a revision counter.
+
+    Streamlit forbids assigning to a widget's ``session_state`` key once the
+    widget has been created in the same run, so the supported way to change a
+    box's contents from a button handler is to make it a *new* widget. Bumping
+    the revision does that; the fresh widget seeds itself from the record.
+    """
+    rev = st.session_state.get("txtrev_%s" % record_key, 0)
+    return "txt_%s_%d" % (record_key, rev)
+
+
+def bump_text_widget(record_key: str) -> None:
+    st.session_state["txtrev_%s" % record_key] = (
+        st.session_state.get("txtrev_%s" % record_key, 0) + 1)
+
+
 def capture_grid(batch_index: int) -> None:
     """Copy the grid's widget values into the project state."""
     proj = project()
     edits, comments = {}, {}
     for record in proj.batch_records(batch_index):
-        text_key = "txt_%s" % record.key
+        text_key = text_key_for(record.key)
         note_key = "note_%s" % record.key
         if text_key in st.session_state:
             edits[record.key] = st.session_state[text_key]
@@ -215,10 +341,99 @@ def capture_grid(batch_index: int) -> None:
 
 
 def sync_widgets(batch_index: int) -> None:
-    """Push state values back into the widgets after a programmatic change."""
+    """Push state values back into the widgets after a programmatic change.
+
+    Safe because it runs from a handler *before* this run's row widgets are
+    created; anything later must go through :func:`bump_text_widget`.
+    """
     for record in project().batch_records(batch_index):
-        st.session_state["txt_%s" % record.key] = record.user_final
+        st.session_state[text_key_for(record.key)] = record.user_final
         st.session_state["note_%s" % record.key] = record.user_comment
+
+
+def build_prompt_for(records, batch_index: int) -> str:
+    """Assemble the system prompt for a set of records in the current batch.
+
+    Shared by the whole-batch run and the single-row retry so a retried segment
+    is judged against exactly the same rules, termbase slice, corrections and
+    operator directive as its batch - only the segment list differs.
+    """
+    proj = project()
+    # Only the terms that actually occur are worth the tokens.
+    terms = proj.relevant_terms([r.source_text for r in records])
+    corrections = proj.feedback_block(upto_batch=batch_index)
+    stage_key = proj.active_stage(batch_index)
+    # The pure assembly is shared with processing-service.
+    system_prompt = prompts.build_batch_prompt(
+        hard_rules_text=proj.hard_rules_text,
+        vibe=proj.vibe,
+        termbase=terms,
+        corrections_block=corrections,
+        source_lang=st.session_state.source_lang,
+        target_lang=st.session_state.target_lang,
+        directive=proj.global_directive,
+        template=proj.template_for(stage_key),
+        batch_index=batch_index,
+        batch_count=proj.batch_count,
+        segment_count=len(records),
+    )
+    st.session_state.last_prompt = system_prompt
+    st.session_state.last_stage = stage_key
+    return system_prompt
+
+
+def tag_report_for(key: str, text: str) -> str:
+    """Tag-integrity summary for one suggestion, or "" when it is clean."""
+    segment = segments_by_key().get(key)
+    if segment is None:
+        return ""
+    _, report = mqxliff.tagmod.restore(
+        text, segment.lookup, expected=segment.expected_numbers
+    )
+    return "" if report.ok else report.summary()
+
+
+def request_retry(key: str) -> None:
+    """Retry button callback: queue the row; render_grid performs the call."""
+    st.session_state.pending_retry = key
+
+
+def retry_segment(key: str) -> None:
+    """Re-run one row without touching the rest of the batch."""
+    proj = project()
+    batch_index = proj.current_batch
+    capture_grid(batch_index)
+    record = proj.segments.get(key)
+    if record is None:
+        notify("error", "That segment is no longer in the project.")
+        return
+
+    system_prompt = build_prompt_for([record], batch_index)
+    try:
+        client = llm.LLMClient(st.session_state.config)
+        with st.spinner("Retrying segment %s..." % record.segment_id):
+            text, raw = client.translate_one(record, system_prompt)
+    except llm.LLMError as exc:
+        notify("error", "Retry failed: %s" % exc)
+        return
+    except Exception as exc:  # noqa: BLE001 - one row must not kill the session
+        notify("error", "Unexpected error on retry: %s" % exc)
+        st.session_state.traceback = traceback.format_exc()
+        return
+
+    st.session_state.last_raw = raw
+    if not text or not text.strip():
+        notify("warning",
+               "Segment %s came back empty again; its previous text is kept."
+               % record.segment_id)
+        return
+
+    # Patch this row only. record_suggestions() would also be safe, but going
+    # through it for one key makes the single-row intent explicit.
+    proj.record_suggestions({key: text}, {key: tag_report_for(key, text)})
+    proj.save()
+    bump_text_widget(key)
+    notify("success", "Segment %s re-translated." % record.segment_id)
 
 
 def process_batch(batch_index: int) -> None:
@@ -229,32 +444,7 @@ def process_batch(batch_index: int) -> None:
         notify("warning", "This batch is empty.")
         return
 
-    # Only the terms that actually occur in this batch are worth the tokens.
-    terms = proj.relevant_terms([r.source_text for r in records])
-    corrections = proj.feedback_block(upto_batch=batch_index)
-    stage_key = proj.active_stage(batch_index)
-    system_prompt = prompts.build_system_prompt(
-        hard_rules_text=proj.hard_rules_text,
-        termbase=terms,
-        vibe=proj.vibe,
-        corrections_block=corrections,
-        source_lang=st.session_state.source_lang,
-        target_lang=st.session_state.target_lang,
-        template=proj.template_for(stage_key),
-        template_values={
-            "{{HARD_RULES}}": proj.hard_rules_text,
-            "{{VIBE}}": proj.vibe,
-            "{{TERMBASE}}": prompts.render_termbase(terms),
-            "{{CORRECTIONS}}": corrections,
-            "{{SOURCE_LANG}}": st.session_state.source_lang,
-            "{{TARGET_LANG}}": st.session_state.target_lang,
-            "{{BATCH_NUMBER}}": str(batch_index + 1),
-            "{{BATCH_COUNT}}": str(proj.batch_count),
-            "{{SEGMENT_COUNT}}": str(len(records)),
-        },
-    )
-    st.session_state.last_prompt = system_prompt
-    st.session_state.last_stage = stage_key
+    system_prompt = build_prompt_for(records, batch_index)
 
     try:
         client = llm.LLMClient(st.session_state.config)
@@ -281,19 +471,25 @@ def process_batch(batch_index: int) -> None:
     progress.empty()
 
     # Validate tag integrity before the text ever reaches the grid.
-    by_key = segments_by_key()
     tag_reports: Dict[str, str] = {}
     for key, text in result.suggestions.items():
-        segment = by_key.get(key)
-        if segment is None:
-            continue
-        _, report = mqxliff.tagmod.restore(
-            text, segment.lookup, expected=segment.source.expected_numbers
-        )
-        if not report.ok:
-            tag_reports[key] = report.summary()
+        summary = tag_report_for(key, text)
+        if summary:
+            tag_reports[key] = summary
 
     count = proj.record_suggestions(result.suggestions, tag_reports)
+    st.session_state.last_raw = result.raw_text()
+
+    # Fold in any rule/vibe the model proposed, so the next batch inherits it.
+    merged: List[str] = []
+    if proj.auto_merge_proposals:
+        merged = proj.merge_proposals(
+            result.proposed_rules, result.proposed_vibe, batch_index)
+        if merged:
+            # The rules block is a plain text_area keyed by value, so it picks
+            # the new text up on the next render without a key reset.
+            st.session_state.rules_dirty = True
+
     proj.save()
     sync_widgets(batch_index)
 
@@ -304,6 +500,8 @@ def process_batch(batch_index: int) -> None:
         message += " %d row(s) have tag warnings." % len(tag_reports)
     if result.missing:
         message += " %d segment(s) came back empty and kept their MT." % len(result.missing)
+    if merged:
+        message += " Merged %d model-proposed rule/vibe change(s)." % len(merged)
     if result.errors:
         message += "\n\nErrors: " + "; ".join(result.errors[:3])
     notify("warning" if (result.errors or result.missing) else "success", message)
@@ -323,16 +521,32 @@ def run_analysis() -> None:
     if not proj.corrections:
         notify("warning", "No corrections recorded yet - apply a batch first.")
         return
+    # Give the analyser the expected tag set per row so it can actually check
+    # the human's edits rather than assume they are correct.
+    by_id = {s.unit_id: s for s in (document().translatable_segments()
+                                    if document() else [])}
+    expected = {
+        c.segment_id: by_id[c.segment_id].expected_numbers
+        for c in proj.corrections if c.segment_id in by_id
+    }
+
     try:
         client = llm.LLMClient(st.session_state.config)
         with st.spinner("Analysing your corrections..."):
-            text = client.analyze_corrections(proj.corrections)
+            text = client.analyze_corrections(
+                proj.corrections,
+                hard_rules_text=proj.hard_rules_text,
+                expected_tags=expected,
+            )
     except llm.LLMError as exc:
         notify("error", "Analysis failed: %s" % exc)
         return
     proj.analysis[str(proj.current_batch)] = text
     proj.save()
-    notify("success", "Analysis updated.")
+    warnings, _ = prompts.split_analysis(text)
+    notify("warning" if warnings else "success",
+           "Analysis updated - the model flagged issues in your edits."
+           if warnings else "Analysis updated.")
 
 
 def export_document(mark_confirmed: bool, only_changed: bool) -> None:
@@ -404,21 +618,28 @@ def render_sidebar() -> None:
         )
         preset = llm.PRESETS[chosen]
         if chosen != config.preset:
-            # Switching preset replaces the endpoint defaults but keeps any key
-            # the operator already typed.
+            # Switching provider replaces the endpoint defaults and drops a
+            # typed key, so one provider's key is never sent to another - even
+            # between two OpenAI-compatible presets. Bumping the revision gives
+            # the engine widgets fresh keys, so what they display matches the
+            # new config instead of the previous preset's values.
             config.preset = chosen
             config.base_url = preset.base_url
             config.model = preset.default_model
             config.backend = preset.backend
+            config.api_key = ""
             st.session_state.model_list = []
+            st.session_state.engine_rev = st.session_state.get("engine_rev", 0) + 1
             st.rerun()
         config.backend = preset.backend
+        engine_rev = st.session_state.get("engine_rev", 0)
 
         st.caption(preset.hint)
         if preset.backend == llm.BACKEND_ANTHROPIC and llm.anthropic is None:
             st.error("The `anthropic` package is missing. Run: `pip install anthropic`")
 
-        config.base_url = st.text_input("Base URL", value=config.base_url)
+        config.base_url = st.text_input(
+            "Base URL", value=config.base_url, key="base_url_%d" % engine_rev)
         key_label = (
             "Anthropic API key" if preset.backend == llm.BACKEND_ANTHROPIC
             else "API key" + ("" if preset.requires_key else " (optional)")
@@ -427,7 +648,9 @@ def render_sidebar() -> None:
             key_label,
             value=config.api_key,
             type="password",
-            help="Held in this browser session only - never written to state.json.",
+            key="api_key_%d" % engine_rev,
+            help="Held in this browser session only - never written to state.json. "
+                 "Cleared when you switch provider preset.",
         )
 
         model_options = list(st.session_state.model_list or preset.model_suggestions)
@@ -438,15 +661,19 @@ def render_sidebar() -> None:
             model_options,
             index=model_options.index(config.model) if config.model in model_options else 0,
             accept_new_options=True,
+            key="model_%d" % engine_rev,
             help="Type any model name the endpoint serves.",
         )
 
         col_a, col_b = st.columns(2)
         if col_a.button("Test", width='stretch'):
+            # One bounded request on a private copy of the config; see
+            # llm.probe_model. Never touches document work or saved state.
             try:
-                notify("success", "Endpoint replied: %s" % llm.LLMClient(config).ping())
+                result = llm.probe_model(config)
+                notify("success" if result.ok else "warning", result.message())
             except llm.LLMError as exc:
-                notify("error", str(exc))
+                notify("error", "Model test failed: %s" % exc)
             st.rerun()
         if col_b.button("List models", width='stretch'):
             try:
@@ -455,9 +682,24 @@ def render_sidebar() -> None:
             except llm.LLMError as exc:
                 notify("error", str(exc))
             st.rerun()
+        # What Test and translation will actually use - sanitized, no secrets.
+        st.caption(llm.connection_summary(config))
 
         with st.expander("Inference settings"):
-            config.temperature = st.slider("Temperature", 0.0, 1.5, config.temperature, 0.05)
+            anthropic_backend = preset.backend == llm.BACKEND_ANTHROPIC
+            config.temperature = st.slider(
+                "Temperature", 0.0, 1.5, config.temperature, 0.05,
+                help=(
+                    "Not sent to the Anthropic Messages API, which takes no "
+                    "temperature parameter - that endpoint uses its own default. "
+                    "Applies to every other preset."
+                    if anthropic_backend else
+                    "Sampling temperature for this endpoint. Low values keep "
+                    "terminology stable across a batch."
+                ),
+            )
+            if anthropic_backend:
+                st.caption(":grey[Temperature is ignored by the Anthropic preset.]")
             config.chunk_size = st.number_input(
                 "Segments per request", 1, 100, config.chunk_size,
                 help="A 100-segment batch is split into requests of this size. "
@@ -465,7 +707,8 @@ def render_sidebar() -> None:
             )
             config.max_tokens = st.number_input(
                 "Max output tokens", 0, 32000, config.max_tokens,
-                help="0 lets the server decide.",
+                help="0 lets the server decide (Anthropic always needs a "
+                     "positive value, so a default is substituted there).",
             )
             config.timeout = st.number_input(
                 "Timeout (seconds)", 10, 3600, int(config.timeout),
@@ -475,12 +718,22 @@ def render_sidebar() -> None:
         # -- Document ------------------------------------------------------
         st.header("2. Document")
         upload = st.file_uploader("memoQ bilingual XLIFF", type=["mqxliff", "xliff", "xlf", "xml"])
-        if upload is not None and upload.name != st.session_state.doc_name:
-            try:
-                load_document(upload.getvalue(), upload.name)
-                st.rerun()
-            except mqxliff.MqxliffError as exc:
-                st.error(str(exc))
+        if upload is None:
+            # Emptying the uploader re-arms it, so the same file can be
+            # uploaded again deliberately (e.g. after a reset).
+            st.session_state.upload_marker = None
+        else:
+            data = upload.getvalue()
+            marker = upload_marker(upload.name, data)
+            if upload_needs_load(marker, st.session_state.get("upload_marker")):
+                # Recorded before loading, so a failing file is not retried on
+                # every rerun; re-uploading a fixed file loads it.
+                st.session_state.upload_marker = marker
+                try:
+                    load_document(data, upload.name, "")
+                    st.rerun()
+                except (mqxliff.MqxliffError, OSError) as exc:
+                    st.error(str(exc))
 
         # Typing a path beats the upload dialog when the file is already on
         # this machine, which for a local VM tool is the normal case.
@@ -496,7 +749,9 @@ def render_sidebar() -> None:
             else:
                 try:
                     with open(candidate, "rb") as handle:
-                        load_document(handle.read(), os.path.basename(candidate))
+                        raw = handle.read()
+                    load_document(raw, os.path.basename(candidate),
+                                  os.path.abspath(candidate))
                 except (OSError, mqxliff.MqxliffError) as exc:
                     notify("error", str(exc))
             st.rerun()
@@ -598,14 +853,12 @@ def render_sidebar() -> None:
                 {"segments": totals["segments"], "batches": totals["batches"],
                  "applied": totals["applied"], "corrections": totals["corrections"]}
             )
-            if st.button("Reset project state", width='stretch'):
-                st.session_state.project = state_mod.ProjectState(STATE_PATH)
-                st.session_state.project.save()
-                st.session_state.document = None
-                st.session_state.doc_bytes = None
-                st.session_state.doc_name = ""
-                notify("success", "Project state cleared.")
-                st.rerun()
+            if state_mod.LEGACY_DOCUMENT_ID in proj.document_ids and \
+                    proj.document_id != state_mod.LEGACY_DOCUMENT_ID:
+                st.caption(":orange[Earlier work saved before per-document "
+                           "storage is retained in state.json; reopening it "
+                           "needs a recovery flow that is not available yet.]")
+            render_reset_controls(proj)
 
 
 # -------------------------------------------------------------- left panel
@@ -703,6 +956,25 @@ def render_left_panel() -> None:
     st.caption("%s characters, ~%s tokens"
                % (f"{len(rules):,}", f"{prompts.estimate_tokens(rules):,}"))
 
+    proj.auto_merge_proposals = st.checkbox(
+        "Auto-merge rules the model proposes", value=proj.auto_merge_proposals,
+        help="Appends model-proposed rules under a marked heading and updates "
+             "the vibe, so the next batch inherits them. Every change is logged "
+             "and can be reverted.",
+    )
+    if proj.rule_log:
+        with st.expander("Automatic rule changes (%d)" % len(proj.rule_log)):
+            for entry in reversed(proj.rule_log[-20:]):
+                st.markdown("- `%s` batch %s **%s** - %s"
+                            % (entry.get("at", ""), entry.get("batch", "?"),
+                               entry.get("kind", ""), entry.get("detail", "")))
+            if st.button("Revert automatic rules", key="revert_auto",
+                         width='stretch'):
+                proj.revert_auto_rules()
+                proj.save()
+                notify("success", "Automatically added rules removed.")
+                st.rerun()
+
     st.divider()
 
     # -- Section 2: the article's stylistic direction ------------------------
@@ -780,7 +1052,12 @@ def render_left_panel() -> None:
         list(proj.analysis.values())[-1] if proj.analysis else ""
     )
     if analysis:
-        st.markdown(analysis)
+        warnings, brief = prompts.split_analysis(analysis)
+        if warnings:
+            # The analyser found something wrong with the *human's* edits.
+            # Give it its own block so it cannot be skimmed past.
+            st.error("**%s**\n\n%s" % (prompts.OPERATOR_WARNING_HEADING, warnings))
+        st.markdown(brief or analysis)
     else:
         st.info("Apply a batch, then run the analysis to see what your edits imply.")
 
@@ -827,6 +1104,9 @@ def render_left_panel() -> None:
 
 def render_grid() -> None:
     proj = project()
+    # Consumed on every run, even one that returns early, so a queued Retry
+    # can never fire later by surprise.
+    pending_retry = st.session_state.pop("pending_retry", None)
     if document() is None:
         st.info("Upload a `.mqxliff` file in the sidebar to begin.")
         return
@@ -894,6 +1174,19 @@ def render_grid() -> None:
     st.session_state.page = page
     visible = records[page * page_size : (page + 1) * page_size]
 
+    # -- Batch-wide directive, fed into the next run -----------------------
+    directive = st.text_area(
+        "Global Batch Directive / Operator Comment",
+        value=proj.global_directive,
+        height="content",
+        placeholder="Optional. Applies to every segment in this batch, e.g. "
+                    "\"this section is a tutorial - use the imperative\". "
+                    "Sent with the per-segment notes on the next run.",
+    )
+    if directive != proj.global_directive:
+        proj.global_directive = directive
+        proj.save()
+
     # -- Action buttons ----------------------------------------------------
     actions = st.columns([2, 2, 3])
     if actions[0].button("Process Current Batch", type="primary", width='stretch'):
@@ -909,6 +1202,13 @@ def render_grid() -> None:
 
     st.divider()
 
+    # A row's Retry button only queues its key (see request_retry). Run it here,
+    # above the grid, so progress gets the full grid width. Already popped at
+    # the top, so a failure or later rerun can never repeat the request.
+    if pending_retry:
+        retry_segment(pending_retry)
+        st.rerun()
+
     header = st.columns([1, 4, 4, 5, 3])
     for col, label in zip(header, ("ID", "Source", "Current target (memoQ MT)",
                                    "Your text", "Note to model")):
@@ -917,6 +1217,25 @@ def render_grid() -> None:
     by_key = segments_by_key()
     for record in visible:
         _render_row(record, by_key.get(record.key))
+
+    _render_raw_inspector()
+
+
+def _render_raw_inspector() -> None:
+    """Un-parsed model output for the current batch, for debugging."""
+    st.divider()
+    raw = st.session_state.get("last_raw") or ""
+    with st.expander("Raw LLM Response Stream Inspector"):
+        if not raw:
+            st.caption("Nothing yet - process a batch or retry a segment.")
+            return
+        st.caption("%s characters, exactly as the model returned them."
+                   % f"{len(raw):,}")
+        st.code(raw, language="json")
+        st.download_button(
+            "Download raw response", raw,
+            file_name="raw_response.txt", mime="text/plain", width='stretch',
+        )
 
 
 def _render_row(record: state_mod.SegmentRecord, segment: Optional[mqxliff.Segment]) -> None:
@@ -929,9 +1248,8 @@ def _render_row(record: state_mod.SegmentRecord, segment: Optional[mqxliff.Segme
         if record.tag_report:
             st.caption(":red[tags]")
         if segment is not None and segment.lookup.tags:
-            st.popover("{ }", help="Show full raw XML tags").markdown(
-                _raw_tag_table(segment)
-            )
+            with st.popover("{ }", help="Show full raw XML tags"):
+                _render_tag_tabs(segment)
 
     cols[1].markdown(_display(record.source_text))
     cols[2].markdown(_display(record.mt_target) or ":grey[(empty)]")
@@ -940,13 +1258,15 @@ def _render_row(record: state_mod.SegmentRecord, segment: Optional[mqxliff.Segme
         # Seed through session_state rather than ``value=``: passing both makes
         # Streamlit warn, and sync_widgets() needs to be able to overwrite the
         # field after the model returns.
-        text_key = "txt_%s" % record.key
+        text_key = text_key_for(record.key)
         st.session_state.setdefault(text_key, record.user_final)
         st.text_area(
             "Your text", key=text_key,
-            height=100, label_visibility="collapsed",
+            height="content", label_visibility="collapsed",
             placeholder="Process the batch to get a suggestion, or type your own.",
         )
+        if segment is not None:
+            _render_tag_buttons(record, segment, text_key)
         if record.tag_report:
             st.caption(":red[Tag issue: %s]" % record.tag_report)
         elif record.llm_suggestion and record.llm_suggestion != record.user_final:
@@ -954,13 +1274,58 @@ def _render_row(record: state_mod.SegmentRecord, segment: Optional[mqxliff.Segme
 
     note_key = "note_%s" % record.key
     st.session_state.setdefault(note_key, record.user_comment)
-    cols[4].text_area(
-        "Note", key=note_key,
-        height=100, label_visibility="collapsed",
-        placeholder="Why you changed it - fed back to the model.",
-    )
+    with cols[4]:
+        st.text_area(
+            "Note", key=note_key,
+            height="content", label_visibility="collapsed",
+            placeholder="Why you changed it - fed back to the model.",
+        )
+        # Row action lives here, not in the narrow ID column, so its label
+        # fits. It only records the request: the model call and its spinner
+        # run from render_grid at full width above the grid.
+        st.button("Rerun", key="retry_%s" % record.key,
+                  help="Re-run just this segment against the model",
+                  width='content', on_click=request_retry, args=(record.key,))
 
     _render_diff(record)
+
+
+def _render_tag_buttons(
+    record: state_mod.SegmentRecord,
+    segment: mqxliff.Segment,
+    text_key: str,
+) -> None:
+    """Clickable placeholder buttons under the editing box.
+
+    Streamlit exposes no caret position for a ``text_area`` - there is no API
+    that reports where the operator's cursor is, and a component iframe cannot
+    write back into another widget's state. So insertion happens server-side at
+    a remembered point: the end of the text by default, which is where a
+    reattached tag belongs anyway, and the operator drags it into place.
+    """
+    injectable = segment.injectable_tags()
+    if not injectable:
+        return
+
+    row = st.columns(min(len(injectable), 8) + 1)
+    for index, (number, _xml) in enumerate(injectable[:8]):
+        label = segment.lookup.format_placeholder(number)
+        if row[index].button(
+            label, key="inj_%s_%d" % (record.key, number),
+            help="Insert %s at the end of this row's text" % label,
+        ):
+            current = st.session_state.get(text_key, "") or ""
+            separator = "" if (not current or current.endswith((" ", "\n"))) else " "
+            updated = current + separator + label
+            # Write through the record and re-key the widget: the box already
+            # exists this run, so its state slot is locked.
+            project().capture_edits({record.key: updated})
+            project().save()
+            bump_text_widget(record.key)
+            st.rerun()
+
+    if len(injectable) > 8:
+        row[-1].caption("+%d more" % (len(injectable) - 8))
 
 
 def _render_diff(record: state_mod.SegmentRecord) -> None:
@@ -982,26 +1347,33 @@ def _render_diff(record: state_mod.SegmentRecord) -> None:
     st.caption("MT to suggestion: %s" % change.summary())
 
 
-def _raw_tag_table(segment: mqxliff.Segment) -> str:
-    """Markdown listing of the real XML behind each placeholder."""
-    origin = ("memoQ target (localised)"
-              if segment.tag_source == mqxliff.tagmod.TAG_SOURCE_TARGET
-              else "source")
-    lines = ["**Raw inline tags** - taken from the %s\n" % origin]
-    for number, xml in segment.raw_tags():
-        lines.append("`{%d}`\n```xml\n%s\n```" % (number, xml))
-    if not segment.lookup.tags:
-        lines.append("_This segment has no inline tags._")
-    return "\n".join(lines)
+def _render_tag_tabs(segment: mqxliff.Segment) -> None:
+    """Both tag ecosystems, side by side, with their global numbers."""
+    canonical = ("Current target" if segment.tag_source == mqxliff.tagmod.TAG_SOURCE_TARGET
+                 else "Source")
+    st.caption("Canonical side: **%s** - its XML is what gets written back." % canonical)
 
+    source_tab, target_tab = st.tabs(["Tags from Source", "Tags from Current Target"])
+    for tab, side in ((source_tab, mqxliff.tagmod.TAG_SOURCE_SOURCE),
+                      (target_tab, mqxliff.tagmod.TAG_SOURCE_TARGET)):
+        with tab:
+            entries = segment.side_tags(side)
+            if not entries:
+                st.caption("_This side has no inline tags._")
+                continue
+            for number, xml in entries:
+                st.markdown("`%s`" % segment.lookup.format_placeholder(number))
+                st.code(xml, language="xml")
 
-def _display(text: str) -> str:
-    """Escape markdown so segment text renders literally, tags included."""
-    if not text:
-        return ""
-    for char in ("\\", "*", "_", "`", "[", "]", "#", "$"):
-        text = text.replace(char, "\\" + char)
-    return text.replace("\n", " ")
+    shared = set(dict(segment.side_tags(mqxliff.tagmod.TAG_SOURCE_SOURCE))) & set(
+        dict(segment.side_tags(mqxliff.tagmod.TAG_SOURCE_TARGET)))
+    if shared:
+        st.caption(
+            "Numbers appearing in both tabs are one physical tag, not two - "
+            "%s. Distinct numbers mean the sides genuinely differ and both "
+            "variants are injectable."
+            % ", ".join(segment.lookup.format_placeholder(n) for n in sorted(shared))
+        )
 
 
 # ---------------------------------------------------------------- entrypoint
@@ -1010,6 +1382,20 @@ def _display(text: str) -> str:
 def main() -> None:
     st.set_page_config(page_title=APP_TITLE, layout="wide", initial_sidebar_state="expanded")
     bootstrap()
+    flush_notice()
+
+    # Remote mode is a read-only path with its own sidebar and grid, and it
+    # must never run the local mutation widgets.
+    if st.session_state.get("_config_error"):
+        st.error("Remote configuration is invalid or incomplete: %s"
+                 % st.session_state.get("_config_error_text", ""))
+        return
+    if st.session_state.get("remote_mode"):
+        render_remote_sidebar()
+        flush_notice()
+        render_remote_grid()
+        return
+
     render_sidebar()
     flush_notice()
 

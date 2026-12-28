@@ -1,0 +1,19 @@
+FROM python:3.14-slim
+
+WORKDIR /app
+
+ENV PYTHONUNBUFFERED=1 \
+    PROCESSING_SERVICE_HOST=0.0.0.0 \
+    PROCESSING_SERVICE_PORT=8103 \
+    PROCESSING_ENGINE=stub
+
+COPY services/processing_service/requirements.txt ./requirements-processing.txt
+RUN python -m pip install --no-cache-dir -r requirements-processing.txt
+
+COPY services/__init__.py ./services/__init__.py
+COPY services/processing_service/ ./services/processing_service/
+COPY memoq_harness/ ./memoq_harness/
+
+EXPOSE 8103
+
+CMD ["python", "-m", "services.processing_service"]
