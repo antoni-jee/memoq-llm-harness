@@ -1,8 +1,7 @@
 """Regenerate the static text constants from the operator's RTF sources.
 
 The app must not depend on the ``.rtf`` files at runtime, so their text is
-baked into Python modules once, here. Re-run this whenever the RTF sources
-change:
+baked into Python modules once, here. Re-run this whenever whenever the RTF sources in config/prompts/ change:
 
     python tools\\build_defaults.py
 
@@ -23,6 +22,7 @@ sys.path.insert(0, ROOT)
 from memoq_harness import rtf  # noqa: E402
 
 PKG = os.path.join(ROOT, "memoq_harness")
+RTF_DIR = os.path.join(ROOT, "config", "prompts")
 
 # (constant name, filename fragments used to locate the .rtf)
 RULE_SOURCES = [
@@ -39,9 +39,9 @@ PROMPT_SOURCES = [
 
 
 def load(fragments) -> tuple[str, str]:
-    path = rtf.find_rtf(ROOT, *fragments)
+    path = rtf.find_rtf(RTF_DIR, *fragments)
     if not path:
-        raise SystemExit("No .rtf in %s matching %s" % (ROOT, fragments))
+        raise SystemExit("No .rtf in %s matching %s" % (RTF_DIR, fragments))
     return rtf.read_rtf_file(path), os.path.basename(path)
 
 

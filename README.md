@@ -39,6 +39,9 @@ next stage. This is a portability demonstration, not HA and not production.
   [docs/deployment_case_study.md](docs/deployment_case_study.md)
 - Plan with per-step status checkboxes:
   [docs/deployment_plan.md](docs/deployment_plan.md)
+- Dockerfiles for the four images are in `deploy/docker/`. Build from the
+  repository root, for example
+  `docker build -f deploy/docker/Dockerfile.ui -t harness-ui .`
 
 State as of 2026-12-28:
 
@@ -64,7 +67,7 @@ cover parsing, tags, state, the feedback loop, and the Streamlit UI via
 `AppTest`.
 
 **Remote mode** is an MVP with a stub engine. At the current checkpoint
-(`780e795`, branch `review/remote-parity-snapshot`):
+(`780e795`):
 
 - **295 tests OK at checkpoint `780e795`** across six offline modules
   (`test_processing_service`, `test_workspace_service`, `test_remote_app`,
@@ -210,7 +213,8 @@ memoq_harness/
     rtf.py                  RTF -> text reader for the operator's sources
     defaults.py             GENERATED: Hard Rules and Vibe text blocks
     prompt_templates.py     GENERATED: Init / MT1 / MT2 / MT3 templates
-tools/build_defaults.py     regenerates the two GENERATED modules from .rtf
+tools/build_defaults.py     regenerates the two GENERATED modules from config/prompts/*.rtf
+config/prompts/             operator's RTF sources: rules, vibe, four MT templates
 config/termbase.csv         sample memoQ termbase, auto-loaded at first start
 ```
 
@@ -371,7 +375,7 @@ the 40 most recent.
 
 ### Prompt templates (the RTF prompt engine)
 
-The operator's four `MT *.rtf` files are imported into named stages:
+The operator's four `config/prompts/MT *.rtf` files are imported into named stages:
 `Init → MT1 → MT2 (repeated) → MT3`. A template replaces the built-in role
 description entirely. Tokens like `{{HARD_RULES}}`, `{{VIBE}}`,
 `{{TERMBASE}}`, `{{CORRECTIONS}}` are substituted at send time.
@@ -529,12 +533,12 @@ deployment. No production deployment is promised.
 
 | Source | Becomes |
 | --- | --- |
-| `rules.rtf` | `defaults.DEFAULT_HARD_RULES` |
-| `vibe.rtf` | `defaults.DEFAULT_VIBE` |
-| `MT 0 init.rtf` | `prompt_templates.INIT_TEMPLATE` |
-| `MT 1 start.rtf` | `prompt_templates.MT1_TEMPLATE` |
-| `MT 2 intermediate.rtf` | `prompt_templates.MT2_TEMPLATE` |
-| `MT 3 final.rtf` | `prompt_templates.MT3_TEMPLATE` |
+| `config/prompts/rules.rtf` | `defaults.DEFAULT_HARD_RULES` |
+| `config/prompts/vibe.rtf` | `defaults.DEFAULT_VIBE` |
+| `config/prompts/MT 0 init.rtf` | `prompt_templates.INIT_TEMPLATE` |
+| `config/prompts/MT 1 start.rtf` | `prompt_templates.MT1_TEMPLATE` |
+| `config/prompts/MT 2 intermediate.rtf` | `prompt_templates.MT2_TEMPLATE` |
+| `config/prompts/MT 3 final.rtf` | `prompt_templates.MT3_TEMPLATE` |
 
 ```powershell
 python tools\build_defaults.py

@@ -40,6 +40,9 @@ production.
   [docs/deployment_case_study.md](docs/deployment_case_study.md)
 - План с отметками о статусе каждого шага:
   [docs/deployment_plan.md](docs/deployment_plan.md)
+- Dockerfile'ы четырёх образов лежат в `deploy/docker/`. Собирайте из корня
+  репозитория, например
+  `docker build -f deploy/docker/Dockerfile.ui -t harness-ui .`
 
 Состояние на 2026-12-28:
 
@@ -64,7 +67,7 @@ production.
 Streamlit через `AppTest`.
 
 **Удалённый режим** — MVP со stub-движком. На текущей контрольной точке
-(`780e795`, ветка `review/remote-parity-snapshot`):
+(`780e795`):
 
 - **295 тестов успешны на контрольной точке `780e795`** в шести офлайн-модулях
   (`test_processing_service`, `test_workspace_service`, `test_remote_app`,
@@ -214,7 +217,8 @@ memoq_harness/
     rtf.py                  RTF -> text reader for the operator's sources
     defaults.py             GENERATED: Hard Rules and Vibe text blocks
     prompt_templates.py     GENERATED: Init / MT1 / MT2 / MT3 templates
-tools/build_defaults.py     regenerates the two GENERATED modules from .rtf
+tools/build_defaults.py     regenerates the two GENERATED modules from config/prompts/*.rtf
+config/prompts/             operator's RTF sources: rules, vibe, four MT templates
 config/termbase.csv         sample memoQ termbase, auto-loaded at first start
 ```
 
@@ -379,7 +383,7 @@ termbase → исправления человека.
 
 ### Шаблоны промптов (RTF-движок промптов)
 
-Четыре файла оператора `MT *.rtf` импортируются в именованные этапы:
+Четыре файла оператора `config/prompts/MT *.rtf` импортируются в именованные этапы:
 `Init → MT1 → MT2 (повторяется) → MT3`. Шаблон полностью заменяет встроенное
 описание роли. Маркеры `{{HARD_RULES}}`, `{{VIBE}}`, `{{TERMBASE}}`,
 `{{CORRECTIONS}}` подставляются при отправке.
@@ -541,12 +545,12 @@ production-развёртывание. Production-развёртывание н�
 
 | Источник | Становится |
 | --- | --- |
-| `rules.rtf` | `defaults.DEFAULT_HARD_RULES` |
-| `vibe.rtf` | `defaults.DEFAULT_VIBE` |
-| `MT 0 init.rtf` | `prompt_templates.INIT_TEMPLATE` |
-| `MT 1 start.rtf` | `prompt_templates.MT1_TEMPLATE` |
-| `MT 2 intermediate.rtf` | `prompt_templates.MT2_TEMPLATE` |
-| `MT 3 final.rtf` | `prompt_templates.MT3_TEMPLATE` |
+| `config/prompts/rules.rtf` | `defaults.DEFAULT_HARD_RULES` |
+| `config/prompts/vibe.rtf` | `defaults.DEFAULT_VIBE` |
+| `config/prompts/MT 0 init.rtf` | `prompt_templates.INIT_TEMPLATE` |
+| `config/prompts/MT 1 start.rtf` | `prompt_templates.MT1_TEMPLATE` |
+| `config/prompts/MT 2 intermediate.rtf` | `prompt_templates.MT2_TEMPLATE` |
+| `config/prompts/MT 3 final.rtf` | `prompt_templates.MT3_TEMPLATE` |
 
 ```powershell
 python tools\build_defaults.py
