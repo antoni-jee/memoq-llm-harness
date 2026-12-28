@@ -1,5 +1,7 @@
 # memoQ LLM Harness
 
+[Русская версия](README_RUS.md)
+
 A tool for working with memoQ bilingual XLIFF (`*.mqxliff`) files: it prepares
 model proposals for each segment, lets the operator edit them by hand, and
 exports a valid MQXLIFF back for re-import into memoQ. The central idea is the
@@ -22,6 +24,35 @@ Two modes share the same front end (`app.py`, Streamlit):
 Both modes are in this repository. The remote services exist and are tested
 offline, but a clean-clone launch of the full remote stack is **not yet
 reproducible** — see [Remote setup overview](#remote-setup-overview) below.
+
+---
+
+## Deployment case study
+
+This repository also documents deploying one release of the Harness to two
+independent Kubernetes clusters: a local `kubeadm` cluster on ARM64 (Mac,
+Ubuntu VMs in Parallels) and a single-node K3s cluster on an AMD64 VPS. Node
+provisioning is automated with Ansible; GitOps delivery with FluxCD is the
+next stage. This is a portability demonstration, not HA and not production.
+
+- Report with commands, outputs and screenshots:
+  [docs/deployment_case_study.md](docs/deployment_case_study.md)
+- Plan with per-step status checkboxes:
+  [docs/deployment_plan.md](docs/deployment_plan.md)
+
+State as of 2026-12-28:
+
+- **Done:** four versioned multi-platform images (`linux/arm64` and
+  `linux/amd64`) for release `v0.1.0` are published to Docker Hub
+  (`neelytal/memoq-llm-harness`); their digests are recorded in the report.
+- **Done:** a two-node `kubeadm` cluster on the Mac (one control plane, one
+  worker) is created by Ansible playbooks in `deploy/ansible/` with Calico
+  networking and local-path storage. Checks cover DNS, API access, a
+  PVC write test and RBAC; repeated runs of the playbooks make no unexpected
+  changes.
+- **Not done yet:** the Helm chart and Flux deployment of the Harness, the
+  K3s cluster on the VPS, ingress, secrets management and monitoring. They
+  are described in the plan and are not claimed as working.
 
 ---
 
@@ -471,15 +502,22 @@ Each service has its own test module in `tests/`:
    test data (separate authorization; a previous attempt returned HTTP 502 and
    has not been retried).
 
-**After remote acceptance is closed, separately agreed:**
+**Deployment track (in progress; details and status in
+[docs/deployment_plan.md](docs/deployment_plan.md)):**
 
-5. Containerization and a reproducible multi-service launch (Docker Compose or
-   equivalent).
-6. CI/CD, infrastructure-as-code, and a deployment target.
-7. Observability, backup/restore, and portfolio packaging.
+5. Containerization: Dockerfiles for the UI and the three services and
+   versioned multi-platform images (`v0.1.0`) are done. A reproducible
+   multi-service deployment on Kubernetes (Helm chart + FluxCD) is next.
+6. CI/CD, infrastructure-as-code and deployment targets: GitHub Actions
+   currently run offline tests and publish images; moving the primary
+   repository and CI to GitLab (with GitHub as a mirror) is planned. Ansible
+   already provisions the Mac `kubeadm` cluster; the VPS K3s target is planned.
+7. Observability, secrets, ingress and backup/restore: monitoring, per-cluster
+   Vault and Gateway API ingress are planned; backup/restore and portfolio
+   packaging remain open.
 
-The steps above are proposals, not approved decisions. No production
-deployment is promised.
+These items follow the deployment plan; none of them implies a production
+deployment. No production deployment is promised.
 
 ---
 
