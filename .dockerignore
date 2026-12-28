@@ -4,6 +4,7 @@
 .agent
 .agents
 .claude
+.vagrant
 .qwen
 CLAUDE.md
 QWEN.md
@@ -36,3 +37,4 @@ docs
 *.rtf
 scripts
 tools
+deploy

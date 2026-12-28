@@ -3,6 +3,11 @@ __pycache__/
 .venv/
 venv/
 .DS_Store
+.vagrant/
+.claude/
+CLAUDE.md
+.qwen/
+QWEN.md
 
 # Project runtime artefacts
 state.json
