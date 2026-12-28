@@ -1158,7 +1158,7 @@ Confirmed present in `scripts/` (untracked, local-only):
   preflight failure -> nonzero exit, Stop touches only this launch's UI tree and
   the three recorded VM service pids).
 
-Remote Lab topology (from `scripts/` and `PROJECT_CONTEXT.md`): 4 SSH tunnels
+Remote Lab topology (from `scripts/` and `docs/archive/PROJECT_CONTEXT.md`): 4 SSH tunnels
 (18101->8101, 18102->8102, 18103->8103, 15432->5432); local Streamlit at
 127.0.0.1:8502. The lab owns only processes it starts; a pre-existing tunnel is
 not claimed and is left running by Stop.
@@ -1177,12 +1177,12 @@ repository (confirmed on the narrow check). References found:
 
 - `README.md` L13-14, L544-545: lists the planned stack as proposals, not
   approved decisions.
-- `PROJECT_CONTEXT.md` L9, L30-31, L58-59, L356-357, L361, L381-389: names the
+- `docs/archive/PROJECT_CONTEXT.md` L9, L30-31, L58-59, L356-357, L361, L381-389: names the
   6 planned milestones (service extraction, containers, Helm/K8s/CI-CD,
   IaC/DNS/TLS/FluxCD, observability/backup, portfolio packaging).
 - `REMOTE_PARITY_PLAN.md` L17, L349: "DO14 only after the application is
   complete and published to GitHub — not in this pass."
-- `SESSION_HANDOFF.md` L125, L333, L429, L432: same scope note.
+- `docs/archive/SESSION_HANDOFF.md` L125, L333, L429, L432: same scope note.
 - `QWEN.md` L75, `CLAUDE.md` L55: "No Dockerfiles, Helm, CI/CD or other DO14
   work" in this pass.
 
