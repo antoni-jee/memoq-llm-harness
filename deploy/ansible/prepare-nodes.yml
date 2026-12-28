@@ -1,0 +1,8 @@
+---
+# Этот плейбук подготавливает локальные узлы Kubernetes для развертывания.
+# This playbook prepares local Kubernetes nodes for deployment.
+- name: Prepare local Kubernetes nodes
+  hosts: mac_arm64
+  become: true
+  roles:
+    - kubernetes_node

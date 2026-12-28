@@ -1,0 +1,22 @@
+{# Это шаблон Jinja2 для генерации конфигурации инициализации kubeadm #}
+{# This is a Jinja2 template for generating the kubeadm init configuration #}
+
+apiVersion: kubeadm.k8s.io/v1beta4
+kind: InitConfiguration
+bootstrapTokens: []
+localAPIEndpoint:
+  advertiseAddress: "{{ k8s_node_ip }}"
+  bindPort: {{ k8s_api_port }}
+nodeRegistration:
+  name: "{{ inventory_hostname }}"
+  criSocket: "{{ k8s_cri_socket }}"
+  kubeletExtraArgs:
+    - name: node-ip
+      value: "{{ k8s_node_ip }}"
+---
+apiVersion: kubeadm.k8s.io/v1beta4
+kind: ClusterConfiguration
+kubernetesVersion: "{{ k8s_version }}"
+networking:
+  podSubnet: "{{ k8s_pod_cidr }}"
+  serviceSubnet: "{{ k8s_service_cidr }}"

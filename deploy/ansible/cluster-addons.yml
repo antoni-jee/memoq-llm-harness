@@ -1,0 +1,44 @@
+---
+# Этот плейбук устанавливает локальный провиженер на узлах управления кластера Kubernetes. Он применяет манифест провиженера, ожидает готовности развертывания и, при необходимости, устанавливает его как StorageClass по умолчанию.
+# This playbook installs the local-path-provisioner on the control plane node(s) of a Kubernetes cluster. It applies the provisioner manifest, waits for the deployment to be ready, and optionally sets it as the default StorageClass.
+- name: Install node-local storage
+  hosts: control_plane
+  become: true
+  environment:
+    KUBECONFIG: /etc/kubernetes/admin.conf
+
+  tasks:
+    - name: Apply local-path-provisioner
+      ansible.builtin.command:
+        argv:
+          - kubectl
+          - apply
+          - -f
+          - "https://raw.githubusercontent.com/rancher/local-path-provisioner/{{ local_path_provisioner_version }}/deploy/local-path-storage.yaml"
+      register: lpp_apply
+      changed_when: "'created' in lpp_apply.stdout or 'configured' in lpp_apply.stdout"
+
+    - name: Wait for the provisioner
+      ansible.builtin.command:
+        argv:
+          - kubectl
+          - -n
+          - local-path-storage
+          - rollout
+          - status
+          - deployment/local-path-provisioner
+          - --timeout=180s
+      changed_when: false
+
+    - name: Make local-path the default StorageClass
+      ansible.builtin.command:
+        argv:
+          - kubectl
+          - patch
+          - storageclass
+          - local-path
+          - -p
+          - '{"metadata":{"annotations":{"storageclass.kubernetes.io/is-default-class":"true"}}}'
+      when: local_path_make_default | bool
+      changed_when: false
+      

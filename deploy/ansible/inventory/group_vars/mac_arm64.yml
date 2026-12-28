@@ -1,0 +1,23 @@
+---
+# Этот файл содержит переменные группы для группы mac_arm64 в инвентаре Ansible. Он указывает интерпретатор Python, который будет использоваться Ansible, а также различные параметры конфигурации Kubernetes и Calico.
+# This file contains group variables for the mac_arm64 group in the Ansible inventory. It specifies the Python interpreter to be used by Ansible, as well as various Kubernetes and Calico configuration parameters.
+
+ansible_python_interpreter: /usr/bin/python3
+
+k8s_version: "v1.36.8"
+k8s_api_port: 6443
+k8s_cri_socket: "unix:///run/containerd/containerd.sock"
+k8s_pod_cidr: "10.244.0.0/16"
+k8s_service_cidr: "10.96.0.0/12"
+
+calico_version: "v3.33.1"
+calico_node_interface_regex: "^eth1$"
+
+k8s_admin_user: vagrant
+k8s_admin_home: /home/vagrant
+
+# Добавляем переменные для локального провиженера, чтобы указать версию и сделать его по умолчанию.
+# Adding variables for the local provisioner to specify the version and make it default.
+
+local_path_provisioner_version: "v0.0.39"
+local_path_make_default: true
