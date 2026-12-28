@@ -34,7 +34,7 @@ venv
 # Not needed by the four runtime images
 tests
 docs
-*.rtf
+**/*.rtf
 scripts
 tools
 deploy

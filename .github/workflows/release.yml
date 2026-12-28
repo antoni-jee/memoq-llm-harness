@@ -90,7 +90,7 @@ jobs:
         uses: docker/build-push-action@v7
         with:
           context: .
-          file: Dockerfile.${{ matrix.component }}
+          file: deploy/docker/Dockerfile.${{ matrix.component }}
           platforms: ${{ env.PLATFORMS }}
           tags: ${{ env.IMAGE }}
           push: true

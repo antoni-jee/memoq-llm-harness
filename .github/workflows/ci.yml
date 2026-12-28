@@ -2,8 +2,9 @@ name: Harness CI
 
 on:
   push:
-    branches:
-      - feat/dockerhub-ci
+    branches: [main]
+  pull_request:
+    branches: [main]
 
 permissions:
   contents: read
@@ -66,7 +67,7 @@ jobs:
         run: |
           image="harness-${COMPONENT}:ci"
           docker build --progress=plain --platform linux/arm64 \
-            -f "Dockerfile.${COMPONENT}" -t "$image" .
+            -f "deploy/docker/Dockerfile.${COMPONENT}" -t "$image" .
           platform="$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")"
           printf 'Image platform: %s\n' "$platform"
           test "$platform" = linux/arm64
